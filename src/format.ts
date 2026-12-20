@@ -25,3 +25,18 @@ export function formatAge(seconds: number): string {
 export function formatSol(value: number): string {
   return `${value.toLocaleString("en-US", { maximumFractionDigits: 1 })} SOL`;
 }
+
+export function formatPct(value: number, decimals = 1): string {
+  if (!Number.isFinite(value)) return "0%";
+  return `${value.toFixed(decimals)}%`;
+}
+
+export function formatFeeRatioPct(value: number): string {
+  if (!Number.isFinite(value)) return "0%";
+  return Math.abs(value) < 1 ? `${value.toFixed(2)}%` : `${value.toFixed(1)}%`;
+}
+
+export function formatBaseFee(value: number): string {
+  if (!Number.isFinite(value)) return "0";
+  return String(Number(value.toFixed(2)));
+}

@@ -9,10 +9,16 @@ import {
   pacer,
   type RankItem,
 } from "./gmgn.js";
-import { getMeteoraTvl, type DlmmPoolRef } from "./meteora.js";
+import {
+  getMeteoraDiscovery30m,
+  getMeteoraPool,
+  getMeteoraPullback24h,
+  type DlmmPoolRef,
+} from "./meteora.js";
 import { canAlert, getState, pruneCache, recordAlert, recordWarmup } from "./db.js";
 import { initStrat, printEffectiveConfig, reloadStratIfChanged } from "./strat.js";
-import { buildWatchlist } from "./report.js";
+import { buildWatchlist, sortWatchlist } from "./report.js";
+import { ensureSmartLpReady, getSmartLpConfluence } from "./smartlp.js";
 import {
   buildMessage,
   sendAlert,
@@ -39,8 +45,8 @@ interface Evaluated {
   payload: AlertPayload;
   /** true = passes every filter including the runner volume threshold. */
   isRunner: boolean;
-  /** Highest-TVL DLMM pool from the TVL fetch. OHLCV reuses it. */
-  topDlmm?: DlmmPoolRef;
+  /** Eligible DLMM Token/SOL pool from the pool filter. OHLCV reuses it. */
+  topDlmm: DlmmPoolRef;
   state: {
     mint: string;
     symbol: string;
@@ -57,7 +63,13 @@ interface CycleStats {
   watchlistBuffered: number;
   watchlistSent: number;
   watchlistDropped: number;
+  rejectedMeteora: number;
+  rejectedBinStep: number;
   rejectedTvl: number;
+  rejectedFee30m: number;
+  rejectedTraders30m: number;
+  rejectedTop10: number;
+  rejectedSmartLp: number;
   /** Runner (or watchlist, when gated) blocked by Supertrend. */
   rejectedSupertrend: number;
 }
@@ -108,6 +120,7 @@ async function evaluate(
   stats: CycleStats,
 ): Promise<Evaluated | null> {
   const { mint } = candidate;
+  const label = String(candidate.item.symbol ?? mint);
 
   // Free check first: if GMGN already told us this token is unsafe, do not
   // spend a single request on it.
@@ -131,28 +144,45 @@ async function evaluate(
   }
 
   // Meteora is an external (non-GMGN) call, so it runs before the security
-  // request: a TVL reject then costs no GMGN quota at all.
-  const meteora = await getMeteoraTvl(mint);
-  // Fail open: if Meteora could not be read, keep the token instead of
-  // silently dropping a valid signal on an upstream outage.
-  if (
-    meteora.available &&
-    config.scan.minTvlUsd > 0 &&
-    meteora.tvlUsd < config.scan.minTvlUsd
-  ) {
-    stats.rejectedTvl += 1;
-    log.debug(`tvl rejected $${String(candidate.item.symbol ?? mint)}`, {
-      tvlUsd: Math.round(meteora.tvlUsd),
-      min: config.scan.minTvlUsd,
-      pools: meteora.poolCount,
+  // request: a pool reject then costs no GMGN quota at all.
+  const meteora = await getMeteoraPool(mint);
+  const meteoraRequired =
+    config.scan.minTvlUsd > 0 ||
+    config.scan.minDlmmBinStep > 0 ||
+    config.scan.minDlmmFeeTvl30mPct > 0;
+  // Fail closed when Meteora filters are active: a Meteora watcher should not
+  // alert blind when pool data could not be read.
+  if (!meteora.available && meteoraRequired) {
+    stats.rejectedMeteora += 1;
+    log.warn(`meteora unavailable, skipping $${label}`, { mint });
+    return null;
+  }
+
+  const pool = meteora.bestPool;
+  if (!pool) {
+    if (meteora.rejectReason === "bin_step") stats.rejectedBinStep += 1;
+    else stats.rejectedTvl += 1;
+    log.debug(`meteora pool rejected $${label}`, {
+      mint,
+      reason: meteora.rejectReason ?? "no_dlmm_sol_pool",
+      solPools: meteora.poolCount,
+      minTvlUsd: config.scan.minTvlUsd,
+      minBinStep: config.scan.minDlmmBinStep,
     });
+    return null;
+  }
+
+  // Zero-cost fast fail before security/discovery calls when 30m fee is zero.
+  if (config.scan.minDlmmFeeTvl30mPct > 0 && pool.fee30mUsd <= 0) {
+    stats.rejectedFee30m += 1;
+    log.debug(`fee30m rejected $${label}`, { mint, pool: pool.address, fee30mUsd: pool.fee30mUsd });
     return null;
   }
 
   const security = await getTokenSecurity(mint);
   const verdict = evaluateSecurity(security);
   if (!verdict.ok) {
-    log.info(`security rejected $${String(candidate.item.symbol ?? mint)}`, {
+    log.info(`security rejected $${label}`, {
       blacklist: verdict.blacklist,
       honeypot: verdict.honeypot,
       mintRenounced: verdict.mintRenounced,
@@ -160,6 +190,67 @@ async function evaluate(
     });
     return null;
   }
+
+  const discovery = await getMeteoraDiscovery30m(mint, pool.address);
+  const effectiveFeeTvl30mPct = discovery?.feeActiveTvl30mPct ?? pool.feeTvl30mPct;
+  if (
+    config.scan.minDlmmFeeTvl30mPct > 0 &&
+    effectiveFeeTvl30mPct < config.scan.minDlmmFeeTvl30mPct
+  ) {
+    stats.rejectedFee30m += 1;
+    log.debug(`fee30m pct rejected $${label}`, {
+      mint,
+      pool: pool.address,
+      feeTvl30mPct: Number(effectiveFeeTvl30mPct.toFixed(4)),
+      min: config.scan.minDlmmFeeTvl30mPct,
+    });
+    return null;
+  }
+
+  if (
+    config.scan.minDlmmTraders30m > 0 &&
+    discovery?.traders30m !== undefined &&
+    discovery.traders30m < config.scan.minDlmmTraders30m
+  ) {
+    stats.rejectedTraders30m += 1;
+    log.debug(`traders30m rejected $${label}`, {
+      mint,
+      traders30m: discovery.traders30m,
+      min: config.scan.minDlmmTraders30m,
+    });
+    return null;
+  }
+
+  if (
+    config.scan.maxTop10HoldersPct > 0 &&
+    discovery?.topHoldersPct !== undefined &&
+    discovery.topHoldersPct > config.scan.maxTop10HoldersPct
+  ) {
+    stats.rejectedTop10 += 1;
+    log.debug(`top10 rejected $${label}`, {
+      mint,
+      topHoldersPct: Number(discovery.topHoldersPct.toFixed(1)),
+      max: config.scan.maxTop10HoldersPct,
+    });
+    return null;
+  }
+
+  const smartLp = config.smartLp.enabled ? getSmartLpConfluence(mint) : undefined;
+  if (
+    config.smartLp.enabled &&
+    config.smartLp.minGroups > 0 &&
+    (smartLp?.abcGroupCount ?? 0) < config.smartLp.minGroups
+  ) {
+    stats.rejectedSmartLp += 1;
+    log.debug(`smartlp rejected $${label}`, {
+      mint,
+      abcGroups: smartLp?.abcGroupCount ?? 0,
+      min: config.smartLp.minGroups,
+    });
+    return null;
+  }
+
+  const pullback24hPct = await getMeteoraPullback24h(pool);
 
   const previousState = getState(mint);
   const previousAth = previousState?.last_ath_mc ?? 0;
@@ -176,8 +267,14 @@ async function evaluate(
     ageSeconds: candidate.ageSeconds,
     totalFeeSol,
     vol5mUsd,
-    tvlUsd: meteora.tvlUsd,
+    tvlUsd: pool.tvlUsd,
     poolCount: meteora.poolCount,
+    pool,
+    effectiveFeeTvl30mPct,
+    discovery,
+    smartLp,
+    smartLpEnabled: config.smartLp.enabled,
+    pullback24hPct,
     ath: atAth
       ? {
           isNew: historyAth > previousAth,
@@ -190,13 +287,13 @@ async function evaluate(
   return {
     payload,
     isRunner,
-    topDlmm: meteora.topDlmm,
+    topDlmm: pool,
     state: {
       mint,
       symbol: payload.symbol,
       marketCap: candidate.marketCap,
       athMarketCap: historyAth,
-      tvlUsd: meteora.tvlUsd,
+      tvlUsd: pool.tvlUsd,
     },
   };
 }
@@ -220,7 +317,7 @@ async function deliverRunner(item: Evaluated): Promise<void> {
 async function flushWatchlist(): Promise<{ sent: number; dropped: number }> {
   if (watchlist.size === 0) return { sent: 0, dropped: 0 };
 
-  const all = [...watchlist.values()].sort((a, b) => b.vol5mUsd - a.vol5mUsd);
+  const all = sortWatchlist([...watchlist.values()]);
   const limit = Math.max(1, config.report.watchlistMax);
   const shown = all.slice(0, limit);
   const dropped = all.length - shown.length;
@@ -257,6 +354,11 @@ async function runCycle(options: { warmup?: boolean } = {}): Promise<void> {
   const warmup = options.warmup === true;
 
   try {
+    await ensureSmartLpReady({
+      enabled: config.smartLp.enabled,
+      refreshMs: config.smartLp.refreshMs,
+    });
+
     const rank = await getTrending();
     // market/rank is the heaviest call in the cycle; give the IP bucket a
     // moment to refill before the per-token calls start.
@@ -273,7 +375,13 @@ async function runCycle(options: { warmup?: boolean } = {}): Promise<void> {
       watchlistBuffered: 0,
       watchlistSent: 0,
       watchlistDropped: 0,
+      rejectedMeteora: 0,
+      rejectedBinStep: 0,
       rejectedTvl: 0,
+      rejectedFee30m: 0,
+      rejectedTraders30m: 0,
+      rejectedTop10: 0,
+      rejectedSmartLp: 0,
       rejectedSupertrend: 0,
     };
     let errors = 0;
@@ -365,7 +473,13 @@ async function runCycle(options: { warmup?: boolean } = {}): Promise<void> {
       watchlistSent: stats.watchlistSent,
       watchlistDropped: stats.watchlistDropped,
       rejected: batch.length - evaluated.length - errors,
+      rejectedMeteora: stats.rejectedMeteora,
+      rejectedBinStep: stats.rejectedBinStep,
       rejectedTvl: stats.rejectedTvl,
+      rejectedFee30m: stats.rejectedFee30m,
+      rejectedTraders30m: stats.rejectedTraders30m,
+      rejectedTop10: stats.rejectedTop10,
+      rejectedSmartLp: stats.rejectedSmartLp,
       rejectedSupertrend: stats.rejectedSupertrend,
       belowWatchlist: stats.belowWatchlist,
       errors,

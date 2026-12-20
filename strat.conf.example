@@ -1,5 +1,5 @@
 # ==========================================================================
-# strat.conf — semua knob bot di satu tempat.
+# strat.conf — semua knob bot di satu tempat (khusus watcher alert read-only).
 #
 # Cara pakai:
 #   - Salin file ini: cp strat.conf.example strat.conf
@@ -32,26 +32,41 @@ TRENDING_LIMIT=100
 TRENDING_ORDER_BY=volume
 
 # --- Filter (semua hard filter, harus lolos semua) ------------------------
-MIN_AGE_HOURS=48
-MIN_MARKET_CAP=2000000
-MIN_TOTAL_FEE_SOL=60
+MIN_AGE_HOURS=12
+MIN_MARKET_CAP=750000
+MIN_TOTAL_FEE_SOL=30
 # Ambang volume 5 menit (USD). Token >= ambang ini jadi RUNNER dan dikirim
 # real-time. 0 = semua token yang lolos filter dianggap runner.
-MIN_VOL5M_USD=30000
+MIN_VOL5M_USD=20000
 # Batas bawah WATCHLIST (USD). Token dengan vol 5m di bawah ini tidak dikirim
 # sama sekali (hanya dihitung di log sebagai belowWatchlist). 0 = tanpa batas.
 MIN_WATCHLIST_VOL5M_USD=5000
-# TVL minimal di Meteora (DLMM + DAMM v2) dalam USD. 0 = filter dimatikan.
-# Hanya likuiditas Meteora yang dihitung; likuiditas di DEX lain tidak.
+# TVL minimal 1 pool DLMM Token/SOL yang lolos bin step (USD). 0 = dimatikan.
+# DAMM v2 dan pool non-SOL tidak lagi dijumlahkan.
 MIN_TVL_USD=20000
-# 0.995 = dianggap ATH kalau MC >= 99.5% rekor tertinggi.
-ATH_TOLERANCE=0.995
+# Bin step minimal pada pool DLMM Token/SOL (selaras spot:double = 80). 0 = mati.
+MIN_DLMM_BIN_STEP=80
+# Fee/TVL 30 menit minimal di pool DLMM Token/SOL (persen, mis. 0.03 = 0.03%). 0 = mati.
+MIN_DLMM_FEE_TVL_30M_PCT=0.03
+# Jumlah trader unik 30m minimal di pool DLMM (anti-wash). 0 = mati.
+MIN_DLMM_TRADERS_30M=10
+# Batas atas Top-10 holder % dari Meteora discovery. 0 = mati (peringatan bila > 35%).
+MAX_TOP10_HOLDERS_PCT=45
+# 0.98 = dianggap dekat ATH kalau MC >= 98% rekor tertinggi.
+ATH_TOLERANCE=0.98
+
+# --- Smart LP Confluence (read-only, 18 wallet inti A/B/C/D) --------------
+SMART_LP_ENABLED=true
+# Jeda refresh latar belakang 18 dompet Smart LP (ms).
+SMART_LP_REFRESH_MS=240000
+# Minimal grup independen A/B/C (0 = hanya tampil badge & urutan watchlist, 1..3 = filter).
+SMART_LP_MIN_GROUPS=0
 
 # --- Siklus ---------------------------------------------------------------
 # Jeda antar siklus setelah siklus sebelumnya selesai.
 POLL_INTERVAL_MS=30000
 # Batas token yang dicek per siklus (sisanya menyusul siklus berikutnya).
-MAX_CANDIDATES_PER_CYCLE=25
+MAX_CANDIDATES_PER_CYCLE=35
 # Cooldown alert RUNNER (real-time). Watchlist tidak memakai cooldown ini.
 COOLDOWN_MINUTES=60
 # true = cetak alert ke log, tidak kirim ke Telegram.
@@ -62,7 +77,7 @@ DB_PATH=data/bot.db
 # --- Cache (menghemat kuota API) ------------------------------------------
 INFO_CACHE_MS=55000
 SECURITY_CACHE_MS=3600000
-METEORA_CACHE_MS=300000
+METEORA_CACHE_MS=180000
 
 # --- Supertrend (gerbang tren, hanya jalur Runner) ------------------------
 # Setelah token lolos semua filter dan vol 5m >= MIN_VOL5M_USD, alert
@@ -71,8 +86,8 @@ METEORA_CACHE_MS=300000
 # jadi alert tetap bisa keluar begitu tren berbalik selagi volume tinggi.
 # Matikan gerbang: SUPERTREND_ENABLED=false
 SUPERTREND_ENABLED=true
-# meteora = OHLCV pool DLMM TVL tertinggi (sudah diambil untuk filter TVL,
-# tanpa request discovery tambahan). gmgn = /v1/market/token_kline.
+# meteora = OHLCV pool DLMM Token/SOL terbaik (dipilih oleh filter pool).
+# gmgn = /v1/market/token_kline.
 # Harga Meteora adalah token Y per 1 token X. Kalau mint ada di token_y,
 # OHLC dibalik (high/low ikut tertukar) supaya arahnya harga token itu.
 SUPERTREND_SOURCE=meteora
@@ -102,6 +117,6 @@ REPORT_MODE=digest
 # Kirim watchlist tiap N menit (0 = tiap siklus).
 REPORT_WINDOW_MINUTES=30
 # Batas token per pesan watchlist (runner tidak dibatasi).
-WATCHLIST_MAX=20
+WATCHLIST_MAX=15
 REPORT_TIMEZONE=Asia/Jakarta
 REPORT_TZ_LABEL=WIB

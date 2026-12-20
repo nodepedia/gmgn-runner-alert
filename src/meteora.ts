@@ -2,6 +2,15 @@ import { config } from "./config.js";
 import { log } from "./logger.js";
 import { getCache, setCache } from "./db.js";
 import {
+  computePullback24hPct,
+  parseDiscovery30m,
+  parseDlmmSolPools,
+  selectBestDlmmSolPool,
+  type DlmmPoolRef,
+  type PoolDiscovery30m,
+  type PoolRejectReason,
+} from "./meteora-filter.js";
+import {
   fillCandleGaps,
   lastClosedOpenSec,
   mergeCandles,
@@ -12,41 +21,38 @@ import {
 } from "./ohlcv.js";
 import { klineCacheTtlMs, resolutionToMs, selectClosedCandles, type Candle } from "./supertrend.js";
 
-/** Highest-TVL Meteora DLMM pool that contains the mint. Reused for OHLCV. */
-export interface DlmmPoolRef {
-  address: string;
-  tvlUsd: number;
-  /** `x` = OHLCV is already this token's price. `y` = invert OHLC. */
-  side: "x" | "y";
-}
+export type { DlmmPoolRef, PoolDiscovery30m, PoolRejectReason };
 
-export interface MeteoraTvl {
-  tvlUsd: number;
-  poolCount: number;
-  /** false when every endpoint failed, so callers can skip TVL filters. */
+export interface MeteoraPoolResult {
+  /** false when the DLMM pools endpoint failed. */
   available: boolean;
-  /** Best DLMM pool from the same fetch. Absent when DLMM had no match. */
-  topDlmm?: DlmmPoolRef;
+  /** Number of non-blacklisted DLMM Token/SOL pools found for this mint. */
+  poolCount: number;
+  /** Highest-efficiency eligible DLMM Token/SOL pool. */
+  bestPool?: DlmmPoolRef;
+  rejectReason?: PoolRejectReason;
 }
 
-interface MeteoraPool {
-  address?: string;
-  tvl?: number | string;
-  is_blacklisted?: boolean;
-  token_x?: { address?: string };
-  token_y?: { address?: string };
-  [key: string]: unknown;
+interface MeteoraSolPoolCache {
+  solPools: DlmmPoolRef[];
+  totalDlmmPools: number;
 }
 
 const DLMM_POOLS = "https://dlmm.datapi.meteora.ag/pools";
-const DAMM_POOLS = "https://damm-v2.datapi.meteora.ag/pools";
+const DISCOVERY_POOLS = "https://pool-discovery-api.datapi.meteora.ag/pools";
 const OHLCV_BASE = "https://dlmm.datapi.meteora.ag/pools";
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
 /** One OHLCV request in flight, a short gap so two chunks don't burst. */
 const OHLCV_GAP_MS = 250;
-const cacheKey = (mint: string) => `meteora:v2:${mint}`;
+const HTTP_TIMEOUT_MS = 15_000;
+const DISCOVERY_TIMEOUT_MS = 12_000;
+
+const poolsCacheKey = (mint: string) => `meteora:v3:${mint}`;
+const discoveryCacheKey = (mint: string, poolAddress: string) =>
+  `meteora:disc30m:${mint}:${poolAddress}`;
+const pullbackCacheKey = (pool: DlmmPoolRef) => `meteora:pb24h:${pool.address}:${pool.side}`;
 
 let ohlcvChain: Promise<unknown> = Promise.resolve();
 let ohlcvLastStart = 0;
@@ -69,97 +75,103 @@ function paceOhlcv<T>(task: () => Promise<T>): Promise<T> {
   return result;
 }
 
-async function fetchPools(endpoint: string, mint: string): Promise<MeteoraPool[]> {
-  const matched: MeteoraPool[] = [];
+async function fetchDlmmRawPools(mint: string): Promise<unknown[]> {
+  const rows: unknown[] = [];
 
   for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const url = `${endpoint}?query=${encodeURIComponent(mint)}&page_size=${PAGE_SIZE}&page=${page}`;
+    const url = `${DLMM_POOLS}?query=${encodeURIComponent(mint)}&page_size=${PAGE_SIZE}&page=${page}`;
     const response = await fetch(url, {
       headers: { accept: "application/json", "user-agent": "gmgn-runner-alert/1.0" },
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
     });
 
     if (!response.ok) {
-      throw new Error(`${endpoint} HTTP ${response.status}`);
+      throw new Error(`${DLMM_POOLS} HTTP ${response.status}`);
     }
 
     const json = (await response.json()) as {
-      data?: MeteoraPool[];
+      data?: unknown[];
       pages?: number;
     };
-    const rows = Array.isArray(json.data) ? json.data : [];
-
-    for (const pool of rows) {
-      const isThisToken =
-        pool.token_x?.address === mint || pool.token_y?.address === mint;
-      if (!isThisToken) continue;
-      if (pool.is_blacklisted === true) continue;
-      if (!Number.isFinite(Number(pool.tvl))) continue;
-      matched.push(pool);
-    }
+    const pageRows = Array.isArray(json.data) ? json.data : [];
+    rows.push(...pageRows);
 
     const pages = Number(json.pages ?? 1);
-    if (page >= pages || rows.length === 0) break;
+    if (page >= pages || pageRows.length === 0) break;
   }
 
-  return matched;
+  return rows;
 }
 
-function topDlmmPool(pools: MeteoraPool[], mint: string): DlmmPoolRef | undefined {
-  let best: DlmmPoolRef | undefined;
-  for (const pool of pools) {
-    const address = String(pool.address ?? "");
-    if (!address) continue;
-    const tvlUsd = Number(pool.tvl);
-    if (!Number.isFinite(tvlUsd)) continue;
-    const side =
-      pool.token_x?.address === mint ? "x" : pool.token_y?.address === mint ? "y" : undefined;
-    if (!side) continue;
-    if (!best || tvlUsd > best.tvlUsd) best = { address, tvlUsd, side };
-  }
-  return best;
-}
+/**
+ * Fetches eligible DLMM Token/SOL pools for `mint` and caches the raw parsed
+ * list. Selection against `MIN_TVL_USD` / `MIN_DLMM_BIN_STEP` runs on every
+ * call so `strat.conf` hot-reloads take effect immediately.
+ */
+export async function getMeteoraPool(mint: string): Promise<MeteoraPoolResult> {
+  let cached = getCache<MeteoraSolPoolCache>(poolsCacheKey(mint), config.scan.meteoraCacheMs);
 
-export async function getMeteoraTvl(mint: string): Promise<MeteoraTvl> {
-  const cached = getCache<MeteoraTvl>(cacheKey(mint), config.scan.meteoraCacheMs);
-  if (cached) return { ...cached, available: cached.available ?? true };
-
-  const results = await Promise.allSettled([
-    fetchPools(DLMM_POOLS, mint),
-    fetchPools(DAMM_POOLS, mint),
-  ]);
-
-  const seen = new Set<string>();
-  let tvlUsd = 0;
-
-  for (const result of results) {
-    if (result.status === "rejected") {
-      log.warn("meteora fetch failed", String(result.reason));
-      continue;
-    }
-    for (const pool of result.value) {
-      const address = String(pool.address ?? "");
-      if (address && seen.has(address)) continue;
-      if (address) seen.add(address);
-      tvlUsd += Number(pool.tvl) || 0;
+  if (!cached) {
+    try {
+      const raw = await fetchDlmmRawPools(mint);
+      const solPools = parseDlmmSolPools(raw, mint);
+      cached = { solPools, totalDlmmPools: raw.length };
+      setCache(poolsCacheKey(mint), cached);
+    } catch (error) {
+      log.warn("meteora dlmm pools fetch failed", {
+        mint,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { available: false, poolCount: 0 };
     }
   }
 
-  const dlmmPools = results[0]?.status === "fulfilled" ? results[0].value : [];
-  const complete = results.every((result) => result.status === "fulfilled");
-  const summary: MeteoraTvl = {
-    tvlUsd,
-    poolCount: seen.size,
-    available: complete,
-    topDlmm: topDlmmPool(dlmmPools, mint),
+  const picked = selectBestDlmmSolPool(cached.solPools, {
+    minTvlUsd: config.scan.minTvlUsd,
+    minBinStep: config.scan.minDlmmBinStep,
+  });
+
+  return {
+    available: true,
+    poolCount: cached.solPools.length,
+    bestPool: picked.pool,
+    rejectReason: picked.rejectReason,
   };
+}
 
-  // Do not cache a total that lost one of the two endpoints to a timeout.
-  if (complete) {
-    setCache(cacheKey(mint), summary);
+/**
+ * Enriches an eligible DLMM pool with 30m anti-wash & holder stats from
+ * Meteora Pool Discovery API. Graceful degradation: returns undefined on error.
+ */
+export async function getMeteoraDiscovery30m(
+  mint: string,
+  poolAddress: string,
+): Promise<PoolDiscovery30m | undefined> {
+  const key = discoveryCacheKey(mint, poolAddress);
+  const cached = getCache<PoolDiscovery30m>(key, config.scan.meteoraCacheMs);
+  if (cached) return cached;
+
+  try {
+    const url = `${DISCOVERY_POOLS}?page_size=20&timeframe=30m&pool_type=dlmm&query=${encodeURIComponent(mint)}`;
+    const response = await fetch(url, {
+      headers: { accept: "application/json", "user-agent": "gmgn-runner-alert/1.0" },
+      signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      throw new Error(`discovery HTTP ${response.status}`);
+    }
+    const json: unknown = await response.json();
+    const parsed = parseDiscovery30m(json, mint, poolAddress);
+    if (parsed) setCache(key, parsed);
+    return parsed;
+  } catch (error) {
+    log.warn("meteora discovery 30m fetch failed", {
+      mint,
+      pool: poolAddress,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return undefined;
   }
-
-  return summary;
 }
 
 interface OhlcvCacheEntry {
@@ -183,7 +195,7 @@ async function fetchOhlcvPage(
 
   const response = await fetch(url, {
     headers: { accept: "application/json", "user-agent": "gmgn-runner-alert/1.0" },
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
   });
   const raw = await response.text();
   if (!response.ok) {
@@ -193,6 +205,40 @@ async function fetchOhlcvPage(
     return JSON.parse(raw) as unknown;
   } catch {
     throw new Error(`meteora ohlcv returned non-JSON: ${raw.slice(0, 180)}`);
+  }
+}
+
+/**
+ * Fetches 24 closed 1h DLMM candles (1 call), orients to the watched mint,
+ * and returns the pullback % from the 24h high. Returns undefined on error.
+ */
+export async function getMeteoraPullback24h(pool: DlmmPoolRef): Promise<number | undefined> {
+  const key = pullbackCacheKey(pool);
+  const cached = getCache<{ pullback24hPct: number }>(key, config.scan.meteoraCacheMs);
+  if (cached && Number.isFinite(cached.pullback24hPct)) return cached.pullback24hPct;
+
+  try {
+    const endOpen = lastClosedOpenSec(Math.floor(Date.now() / 1000), 3_600);
+    const ranges = planCandleRanges(endOpen, 3_600, 24);
+    const pages: Candle[][] = [];
+    for (const range of ranges) {
+      const payload = await paceOhlcv(() =>
+        fetchOhlcvPage(pool.address, "1h", range.start, range.end),
+      );
+      pages.push(parseMeteoraOhlcv(payload));
+    }
+    const oriented = orientCandles(mergeCandles(pages), pool.side);
+    const pullback24hPct = computePullback24hPct(oriented);
+    if (pullback24hPct !== undefined) {
+      setCache(key, { pullback24hPct });
+    }
+    return pullback24hPct;
+  } catch (error) {
+    log.warn("meteora pullback 24h fetch failed", {
+      pool: pool.address,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return undefined;
   }
 }
 

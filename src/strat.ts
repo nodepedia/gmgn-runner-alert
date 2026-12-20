@@ -10,7 +10,7 @@ type Value = string | number | boolean | string[];
 
 export interface FieldSpec {
   key: string;
-  group: "gmgn" | "telegram" | "filter" | "runtime" | "cache" | "supertrend" | "report";
+  group: "gmgn" | "telegram" | "filter" | "smartlp" | "runtime" | "cache" | "supertrend" | "report";
   label: string;
   secret?: boolean;
   /** Applied in memory but only takes effect after a restart. */
@@ -308,7 +308,7 @@ export const FIELDS: FieldSpec[] = [
   numberField(
     "MIN_TVL_USD",
     "filter",
-    "minimum Meteora TVL (USD, 0=off)",
+    "minimum DLMM Token/SOL pool TVL (USD, 0=off)",
     () => config.scan.minTvlUsd,
     (value) => {
       config.scan.minTvlUsd = value;
@@ -316,9 +316,49 @@ export const FIELDS: FieldSpec[] = [
     { min: 0, max: 1e12 },
   ),
   numberField(
+    "MIN_DLMM_BIN_STEP",
+    "filter",
+    "minimum DLMM bin step (0=off)",
+    () => config.scan.minDlmmBinStep,
+    (value) => {
+      config.scan.minDlmmBinStep = value;
+    },
+    { integer: true, min: 0, max: 1_000 },
+  ),
+  numberField(
+    "MIN_DLMM_FEE_TVL_30M_PCT",
+    "filter",
+    "minimum DLMM 30m fee/TVL % (0=off)",
+    () => config.scan.minDlmmFeeTvl30mPct,
+    (value) => {
+      config.scan.minDlmmFeeTvl30mPct = value;
+    },
+    { min: 0, max: 1_000 },
+  ),
+  numberField(
+    "MIN_DLMM_TRADERS_30M",
+    "filter",
+    "minimum unique traders 30m (0=off)",
+    () => config.scan.minDlmmTraders30m,
+    (value) => {
+      config.scan.minDlmmTraders30m = value;
+    },
+    { integer: true, min: 0, max: 100_000 },
+  ),
+  numberField(
+    "MAX_TOP10_HOLDERS_PCT",
+    "filter",
+    "maximum top-10 holders % (0=off)",
+    () => config.scan.maxTop10HoldersPct,
+    (value) => {
+      config.scan.maxTop10HoldersPct = value;
+    },
+    { min: 0, max: 100 },
+  ),
+  numberField(
     "ATH_TOLERANCE",
     "filter",
-    "ATH ratio (0.995 = within 0.5%)",
+    "ATH ratio (0.98 = within 2%)",
     () => config.scan.athTolerance,
     (value) => {
       config.scan.athTolerance = value;
@@ -326,6 +366,36 @@ export const FIELDS: FieldSpec[] = [
     { min: 0.5, max: 1 },
   ),
 
+  // --- Smart LP confluence (read-only) -------------------------------------
+  boolField(
+    "SMART_LP_ENABLED",
+    "smartlp",
+    "enable 18 core Smart LP confluence",
+    () => config.smartLp.enabled,
+    (value) => {
+      config.smartLp.enabled = value;
+    },
+  ),
+  numberField(
+    "SMART_LP_REFRESH_MS",
+    "smartlp",
+    "background refresh interval (ms)",
+    () => config.smartLp.refreshMs,
+    (value) => {
+      config.smartLp.refreshMs = value;
+    },
+    { integer: true, min: 60_000, max: 3_600_000 },
+  ),
+  numberField(
+    "SMART_LP_MIN_GROUPS",
+    "smartlp",
+    "min independent A/B/C groups (0=badge only)",
+    () => config.smartLp.minGroups,
+    (value) => {
+      config.smartLp.minGroups = value;
+    },
+    { integer: true, min: 0, max: 3 },
+  ),
   // --- Cycle ---------------------------------------------------------------
   numberField(
     "POLL_INTERVAL_MS",
@@ -402,7 +472,7 @@ export const FIELDS: FieldSpec[] = [
   numberField(
     "METEORA_CACHE_MS",
     "cache",
-    "Meteora TVL cache TTL",
+    "Meteora pool/discovery/PB24h cache TTL",
     () => config.scan.meteoraCacheMs,
     (value) => {
       config.scan.meteoraCacheMs = value;

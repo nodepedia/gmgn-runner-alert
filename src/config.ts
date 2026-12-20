@@ -103,26 +103,40 @@ export const config = {
     limit: num("TRENDING_LIMIT", 100),
     orderBy: process.env.TRENDING_ORDER_BY ?? "volume",
     pollMs: num("POLL_INTERVAL_MS", 30_000),
-    minAgeHours: num("MIN_AGE_HOURS", 48),
-    minMarketCap: num("MIN_MARKET_CAP", 2_000_000),
-    minTotalFeeSol: num("MIN_TOTAL_FEE_SOL", 60),
+    minAgeHours: num("MIN_AGE_HOURS", 12),
+    minMarketCap: num("MIN_MARKET_CAP", 750_000),
+    minTotalFeeSol: num("MIN_TOTAL_FEE_SOL", 30),
     /** price.volume_5m from token/info; runner threshold; 0 = every token runs. */
-    minVol5mUsd: num("MIN_VOL5M_USD", 30_000),
+    minVol5mUsd: num("MIN_VOL5M_USD", 20_000),
     /** Floor for the watchlist; below this the token is dropped entirely. */
     minWatchlistVol5mUsd: num("MIN_WATCHLIST_VOL5M_USD", 5_000),
-    /** Meteora DLMM + DAMM v2 TVL; 0 disables the filter. */
+    /** Single eligible Meteora DLMM Token/SOL pool TVL (USD); 0 disables. */
     minTvlUsd: num("MIN_TVL_USD", 20_000),
+    /** Minimum bin_step on the DLMM Token/SOL pool; 0 disables. */
+    minDlmmBinStep: intInRange("MIN_DLMM_BIN_STEP", 80, 0, 1_000),
+    /** Minimum 30m Fee/TVL (%) on the DLMM Token/SOL pool; 0 disables. */
+    minDlmmFeeTvl30mPct: floatInRange("MIN_DLMM_FEE_TVL_30M_PCT", 0.03, 0, 1_000),
+    /** Minimum unique traders (30m) on the DLMM pool; 0 disables. */
+    minDlmmTraders30m: intInRange("MIN_DLMM_TRADERS_30M", 10, 0, 100_000),
+    /** Maximum top-10 holders (%) from discovery; 0 disables (warn > 35%). */
+    maxTop10HoldersPct: floatInRange("MAX_TOP10_HOLDERS_PCT", 45, 0, 100),
     /** Runner cooldown; the watchlist deliberately ignores it. */
     cooldownMinutes,
     cooldownMs: cooldownMinutes * 60_000,
-    athTolerance: num("ATH_TOLERANCE", 0.995),
+    athTolerance: num("ATH_TOLERANCE", 0.98),
     /** token/info holds total_fee + volume_5m; one fetch per cycle is enough. */
     infoCacheMs: num("INFO_CACHE_MS", 55_000),
     /** token/security barely changes; keep it for an hour. */
     securityCacheMs: num("SECURITY_CACHE_MS", 3_600_000),
-    /** Meteora TVL is only used for display. */
-    meteoraCacheMs: num("METEORA_CACHE_MS", 300_000),
-    maxCandidatesPerCycle: num("MAX_CANDIDATES_PER_CYCLE", 25),
+    /** Meteora pool, discovery 30m, and pullback 24h cache TTL. */
+    meteoraCacheMs: num("METEORA_CACHE_MS", 180_000),
+    maxCandidatesPerCycle: num("MAX_CANDIDATES_PER_CYCLE", 35),
+  },
+  smartLp: {
+    enabled: bool("SMART_LP_ENABLED", true),
+    refreshMs: intInRange("SMART_LP_REFRESH_MS", 240_000, 60_000, 3_600_000),
+    /** 0 = badge & sort only; 1..3 = require minimum independent A/B/C groups. */
+    minGroups: intInRange("SMART_LP_MIN_GROUPS", 0, 0, 3),
   },
   report: {
     /** digest = one message per cycle, individual = one message per token. */
@@ -132,13 +146,13 @@ export const config = {
     /** Watchlist digest cadence; 0 = flush it every cycle. */
     windowMinutes: num("REPORT_WINDOW_MINUTES", 30),
     /** Max tokens per watchlist message (runner alerts are never capped). */
-    watchlistMax: num("WATCHLIST_MAX", 20),
+    watchlistMax: num("WATCHLIST_MAX", 15),
     timezone: process.env.REPORT_TIMEZONE ?? "Asia/Jakarta",
     tzLabel: process.env.REPORT_TZ_LABEL ?? "WIB",
   },
   /**
    * Runner trend gate. Default candles are Meteora DLMM OHLCV for the
-   * highest-TVL DLMM pool already loaded by the TVL filter. GMGN
+   * highest-efficiency eligible DLMM Token/SOL pool. GMGN
    * `/v1/market/token_kline` is used only when source is `gmgn` or
    * `SUPERTREND_FALLBACK_GMGN` is on.
    */
@@ -182,6 +196,13 @@ export function summarizeConfig() {
     minVol5mUsd: config.scan.minVol5mUsd,
     minWatchlistVol5mUsd: config.scan.minWatchlistVol5mUsd,
     minTvlUsd: config.scan.minTvlUsd,
+    minDlmmBinStep: config.scan.minDlmmBinStep,
+    minDlmmFeeTvl30mPct: config.scan.minDlmmFeeTvl30mPct,
+    minDlmmTraders30m: config.scan.minDlmmTraders30m,
+    maxTop10HoldersPct: config.scan.maxTop10HoldersPct,
+    smartLpEnabled: config.smartLp.enabled,
+    smartLpRefreshMs: config.smartLp.refreshMs,
+    smartLpMinGroups: config.smartLp.minGroups,
     cooldownMinutes: config.scan.cooldownMinutes,
     athTolerance: config.scan.athTolerance,
     infoCacheMs: config.scan.infoCacheMs,

@@ -1,5 +1,6 @@
 import { config } from "./config.js";
-import { escapeHtml, formatUsd } from "./format.js";
+import { escapeHtml, formatBaseFee, formatFeeRatioPct, formatPct, formatUsd } from "./format.js";
+import { formatSmartLpCompact } from "./smartlp.js";
 import type { AlertPayload } from "./telegram.js";
 
 export interface InlineButton {
@@ -25,6 +26,17 @@ function clock(): string {
   }).format(new Date());
 }
 
+export function sortWatchlist(payloads: readonly AlertPayload[]): AlertPayload[] {
+  return [...payloads].sort(
+    (a, b) =>
+      (b.smartLp?.abcGroupCount ?? 0) - (a.smartLp?.abcGroupCount ?? 0) ||
+      (b.smartLp?.inRangeWallets ?? 0) - (a.smartLp?.inRangeWallets ?? 0) ||
+      (b.effectiveFeeTvl30mPct ?? b.pool?.feeTvl30mPct ?? 0) -
+        (a.effectiveFeeTvl30mPct ?? a.pool?.feeTvl30mPct ?? 0) ||
+      b.vol5mUsd - a.vol5mUsd,
+  );
+}
+
 function renderLine(payload: AlertPayload, index: number): string {
   const symbol = escapeHtml(payload.symbol || "?");
   const parts = [
@@ -32,6 +44,17 @@ function renderLine(payload: AlertPayload, index: number): string {
     `MC ${formatUsd(payload.marketCap)}`,
     `vol ${formatUsd(payload.vol5mUsd)}`,
   ];
+  if (payload.pool) {
+    const feeRatio = payload.effectiveFeeTvl30mPct ?? payload.pool.feeTvl30mPct;
+    parts.push(`${payload.pool.binStep}/${formatBaseFee(payload.pool.baseFeePct)}% F30m ${formatFeeRatioPct(feeRatio)}`);
+  }
+  if (payload.pullback24hPct !== undefined && Number.isFinite(payload.pullback24hPct)) {
+    parts.push(`PB ${formatPct(payload.pullback24hPct, 1)}`);
+  }
+  if (payload.smartLpEnabled) {
+    const compact = formatSmartLpCompact(payload.smartLp);
+    if (compact) parts.push(escapeHtml(compact));
+  }
   if (payload.ath) parts.push("🔥ATH");
   return parts.join(" · ");
 }
@@ -61,10 +84,11 @@ function tokenKeyboard(payloads: AlertPayload[]): { inline_keyboard: InlineButto
 
 /**
  * Builds the every-N-minutes watchlist: tokens that pass every hard filter
- * except the 5m volume threshold. Ordered by 5m volume, capped by the caller.
+ * except the 5m volume threshold. Ordered by Smart LP confluence, 30m Fee/TVL,
+ * then 5m volume, capped by the caller.
  */
 export function buildWatchlist(payloads: AlertPayload[], dropped = 0): ReportPart {
-  const sorted = [...payloads].sort((a, b) => b.vol5mUsd - a.vol5mUsd);
+  const sorted = sortWatchlist(payloads);
   const floor = config.scan.minWatchlistVol5mUsd;
   const ceiling = config.scan.minVol5mUsd;
   let range = "";

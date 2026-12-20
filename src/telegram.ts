@@ -1,7 +1,9 @@
 import { config } from "./config.js";
 import { log } from "./logger.js";
-import { escapeHtml, formatUsd } from "./format.js";
+import { escapeHtml, formatBaseFee, formatFeeRatioPct, formatPct, formatUsd } from "./format.js";
+import type { DlmmPoolRef, PoolDiscovery30m } from "./meteora.js";
 import { buildWatchlist, type InlineButton } from "./report.js";
+import { formatSmartLpLine, type SmartLpConfluence } from "./smartlp.js";
 
 export interface AlertPayload {
   mint: string;
@@ -13,6 +15,12 @@ export interface AlertPayload {
   vol5mUsd: number;
   tvlUsd: number;
   poolCount: number;
+  pool?: DlmmPoolRef;
+  effectiveFeeTvl30mPct?: number;
+  discovery?: PoolDiscovery30m;
+  smartLp?: SmartLpConfluence;
+  smartLpEnabled?: boolean;
+  pullback24hPct?: number;
   ath?: {
     isNew: boolean;
     historyMarketCap: number;
@@ -30,21 +38,47 @@ export function buildMessage(payload: AlertPayload): string {
     `MC <b>${formatUsd(payload.marketCap)}</b>`,
     `Vol 5m <b>${formatUsd(payload.vol5mUsd)}</b>`,
   ];
+  if (payload.pullback24hPct !== undefined && Number.isFinite(payload.pullback24hPct)) {
+    stats.push(`PB24h <b>${formatPct(payload.pullback24hPct, 1)}</b>`);
+  }
   if (payload.ath) stats.push("🔥<b>ATH</b>");
   if (payload.trendTag) stats.push(escapeHtml(payload.trendTag));
 
-  return [`🚀 <b>$${symbol}</b> — Runner Alert`, "", stats.join(" · ")].join("\n");
+  const lines = [`🚀 <b>$${symbol}</b> — Runner Alert`, "", stats.join(" · ")];
+
+  if (payload.pool) {
+    const feeRatio = payload.effectiveFeeTvl30mPct ?? payload.pool.feeTvl30mPct;
+    const poolParts = [
+      `Pool <b>${payload.pool.binStep}/${formatBaseFee(payload.pool.baseFeePct)}%</b>`,
+      `TVL <b>${formatUsd(payload.pool.tvlUsd)}</b>`,
+      `F30m <b>${formatFeeRatioPct(feeRatio)}</b> (${formatUsd(payload.pool.fee30mUsd)})`,
+    ];
+    if (payload.discovery?.traders30m !== undefined) {
+      poolParts.push(`Trd30m <b>${payload.discovery.traders30m}</b>`);
+    }
+    if (payload.discovery?.topHoldersPct !== undefined) {
+      const warn = payload.discovery.topHoldersPct > 35 ? "⚠️" : "";
+      poolParts.push(`${warn}Top10 <b>${formatPct(payload.discovery.topHoldersPct, 1)}</b>`);
+    }
+    lines.push(poolParts.join(" · "));
+  }
+
+  if (payload.smartLpEnabled) {
+    lines.push(escapeHtml(formatSmartLpLine(payload.smartLp)));
+  }
+
+  return lines.join("\n");
 }
 
-export function buildKeyboard(mint: string): Keyboard {
-  return {
-    inline_keyboard: [
-      [
-        { text: "📋 Copy CA", copy_text: { text: mint } },
-        { text: "GMGN", url: `https://gmgn.ai/sol/token/${mint}` },
-      ],
-    ],
-  };
+export function buildKeyboard(mint: string, poolAddress?: string): Keyboard {
+  const row: InlineButton[] = [
+    { text: "📋 Copy CA", copy_text: { text: mint } },
+    { text: "GMGN", url: `https://gmgn.ai/sol/token/${mint}` },
+  ];
+  if (poolAddress) {
+    row.push({ text: "Meteora", url: `https://app.meteora.ag/dlmm/${poolAddress}` });
+  }
+  return { inline_keyboard: [row] };
 }
 
 async function callTelegram(
@@ -102,7 +136,7 @@ async function broadcast(text: string, keyboard?: Keyboard): Promise<void> {
 }
 
 export async function sendAlert(payload: AlertPayload): Promise<void> {
-  await broadcast(buildMessage(payload), buildKeyboard(payload.mint));
+  await broadcast(buildMessage(payload), buildKeyboard(payload.mint, payload.pool?.address));
   log.info(`alert sent $${payload.symbol}`, { mint: payload.mint });
 }
 
@@ -117,13 +151,18 @@ export async function sendWatchlist(payloads: AlertPayload[], dropped = 0): Prom
 }
 
 export async function sendTestMessage(): Promise<void> {
+  const smartLpSummary = config.smartLp.enabled
+    ? `nyala (refresh ${Math.round(config.smartLp.refreshMs / 60_000)}m, min grup ${config.smartLp.minGroups})`
+    : "mati";
   const text = [
-    "✅ <b>gmgn-runner-alert aktif</b>",
+    "✅ <b>gmgn-runner-alert aktif</b> (read-only watcher)",
     "",
     `Runner: <b>real-time</b> (cooldown ${config.scan.cooldownMinutes} menit)`,
     `Watchlist: tiap <b>${config.report.windowMinutes} menit</b> · maks ${config.report.watchlistMax} token`,
     `Scan: trending <b>${config.scan.interval}</b> · limit ${config.scan.limit} · poll ${config.scan.pollMs / 1000}s`,
-    `Filter: age ≥ ${config.scan.minAgeHours}h · MC ≥ ${formatUsd(config.scan.minMarketCap)} · fees ≥ ${config.scan.minTotalFeeSol} SOL · vol 5m ≥ ${formatUsd(config.scan.minVol5mUsd)} · TVL Meteora ≥ ${formatUsd(config.scan.minTvlUsd)}`,
+    `Filter: age ≥ ${config.scan.minAgeHours}h · MC ≥ ${formatUsd(config.scan.minMarketCap)} · fees ≥ ${config.scan.minTotalFeeSol} SOL · vol 5m ≥ ${formatUsd(config.scan.minVol5mUsd)}`,
+    `DLMM SOL: TVL ≥ ${formatUsd(config.scan.minTvlUsd)} · binStep ≥ ${config.scan.minDlmmBinStep} · F30m ≥ ${config.scan.minDlmmFeeTvl30mPct}% · Trd30m ≥ ${config.scan.minDlmmTraders30m} · Top10 ≤ ${config.scan.maxTop10HoldersPct}%`,
+    `SmartLP: ${smartLpSummary}`,
     `Watchlist: vol 5m ≥ ${formatUsd(config.scan.minWatchlistVol5mUsd)} (di bawah runner)`,
     `Supertrend: ${config.supertrend.enabled ? "nyala" : "mati"} · ${config.supertrend.source} · ${config.supertrend.timeframe} · ATR ${config.supertrend.period} × ${config.supertrend.multiplier} · gagal candle: ${config.supertrend.onError}`,
     "",
