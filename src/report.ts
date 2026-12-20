@@ -1,5 +1,5 @@
 import { config } from "./config.js";
-import { escapeHtml, formatBaseFee, formatFeeRatioPct, formatPct, formatUsd } from "./format.js";
+import { escapeHtml, formatFeeRatioPct, formatPct } from "./format.js";
 import { formatSmartLpCompact } from "./smartlp.js";
 import type { AlertPayload } from "./telegram.js";
 
@@ -39,21 +39,20 @@ export function sortWatchlist(payloads: readonly AlertPayload[]): AlertPayload[]
 
 function renderLine(payload: AlertPayload, index: number): string {
   const symbol = escapeHtml(payload.symbol || "?");
-  const parts = [
-    `${index}. <b>$${symbol}</b>`,
-    `MC ${formatUsd(payload.marketCap)}`,
-    `vol ${formatUsd(payload.vol5mUsd)}`,
-  ];
+  const parts = [`${index}. <b>$${symbol}</b>`];
+  if (payload.pullback24hPct !== undefined && Number.isFinite(payload.pullback24hPct)) {
+    parts.push(`PB ${formatPct(payload.pullback24hPct, 0)}`);
+  }
   if (payload.pool) {
     const feeRatio = payload.effectiveFeeTvl30mPct ?? payload.pool.feeTvl30mPct;
-    parts.push(`${payload.pool.binStep}/${formatBaseFee(payload.pool.baseFeePct)}% F30m ${formatFeeRatioPct(feeRatio)}`);
-  }
-  if (payload.pullback24hPct !== undefined && Number.isFinite(payload.pullback24hPct)) {
-    parts.push(`PB ${formatPct(payload.pullback24hPct, 1)}`);
+    parts.push(`F30m ${formatFeeRatioPct(feeRatio)}`);
   }
   if (payload.smartLpEnabled) {
     const compact = formatSmartLpCompact(payload.smartLp);
     if (compact) parts.push(escapeHtml(compact));
+  }
+  if (payload.discovery?.topHoldersPct !== undefined && payload.discovery.topHoldersPct > 35) {
+    parts.push("⚠️Top10");
   }
   if (payload.ath) parts.push("🔥ATH");
   return parts.join(" · ");
@@ -89,24 +88,11 @@ function tokenKeyboard(payloads: AlertPayload[]): { inline_keyboard: InlineButto
  */
 export function buildWatchlist(payloads: AlertPayload[], dropped = 0): ReportPart {
   const sorted = sortWatchlist(payloads);
-  const floor = config.scan.minWatchlistVol5mUsd;
-  const ceiling = config.scan.minVol5mUsd;
-  let range = "";
-  if (ceiling > 0) {
-    range =
-      floor > 0
-        ? `<i>semua filter lolos · ${formatUsd(floor)} ≤ vol 5m &lt; ${formatUsd(ceiling)}</i>`
-        : `<i>semua filter lolos · vol 5m &lt; ${formatUsd(ceiling)}</i>`;
-  } else if (floor > 0) {
-    range = `<i>semua filter lolos · vol 5m ≥ ${formatUsd(floor)}</i>`;
-  }
-
   const blocks = [
     `👀 <b>Watchlist</b> · ${sorted.length} token · ${clock()} ${config.report.tzLabel}`,
+    "",
+    ...sorted.map((payload, index) => renderLine(payload, index + 1)),
   ];
-  if (range) blocks.push(range);
-  blocks.push("");
-  blocks.push(...sorted.map((payload, index) => renderLine(payload, index + 1)));
 
   if (dropped > 0) {
     blocks.push("");

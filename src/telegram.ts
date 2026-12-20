@@ -34,34 +34,31 @@ type Keyboard = { inline_keyboard: InlineButton[][] };
 
 export function buildMessage(payload: AlertPayload): string {
   const symbol = escapeHtml(payload.symbol || "?");
-  const stats = [
-    `MC <b>${formatUsd(payload.marketCap)}</b>`,
-    `Vol 5m <b>${formatUsd(payload.vol5mUsd)}</b>`,
-  ];
-  if (payload.pullback24hPct !== undefined && Number.isFinite(payload.pullback24hPct)) {
-    stats.push(`PB24h <b>${formatPct(payload.pullback24hPct, 1)}</b>`);
-  }
-  if (payload.ath) stats.push("🔥<b>ATH</b>");
-  if (payload.trendTag) stats.push(escapeHtml(payload.trendTag));
+  const header = [`🚀 <b>$${symbol}</b>`, `MC <b>${formatUsd(payload.marketCap)}</b>`];
+  if (payload.trendTag) header.push("🟢 ST");
+  if (payload.ath) header.push("🔥<b>ATH</b>");
 
-  const lines = [`🚀 <b>$${symbol}</b> — Runner Alert`, "", stats.join(" · ")];
+  const lines = [header.join(" · ")];
 
   if (payload.pool) {
     const feeRatio = payload.effectiveFeeTvl30mPct ?? payload.pool.feeTvl30mPct;
-    const poolParts = [
-      `Pool <b>${payload.pool.binStep}/${formatBaseFee(payload.pool.baseFeePct)}%</b>`,
-      `TVL <b>${formatUsd(payload.pool.tvlUsd)}</b>`,
-      `F30m <b>${formatFeeRatioPct(feeRatio)}</b> (${formatUsd(payload.pool.fee30mUsd)})`,
-    ];
-    if (payload.discovery?.traders30m !== undefined) {
-      poolParts.push(`Trd30m <b>${payload.discovery.traders30m}</b>`);
-    }
-    if (payload.discovery?.topHoldersPct !== undefined) {
-      const warn = payload.discovery.topHoldersPct > 35 ? "⚠️" : "";
-      poolParts.push(`${warn}Top10 <b>${formatPct(payload.discovery.topHoldersPct, 1)}</b>`);
-    }
-    lines.push(poolParts.join(" · "));
+    lines.push(
+      [
+        `Pool <b>${payload.pool.binStep}/${formatBaseFee(payload.pool.baseFeePct)}%</b>`,
+        `TVL <b>${formatUsd(payload.pool.tvlUsd)}</b>`,
+        `F30m <b>${formatFeeRatioPct(feeRatio)}</b>`,
+      ].join(" · "),
+    );
   }
+
+  const volParts = [`Vol 5m <b>${formatUsd(payload.vol5mUsd)}</b>`];
+  if (payload.pullback24hPct !== undefined && Number.isFinite(payload.pullback24hPct)) {
+    volParts.push(`PB <b>${formatPct(payload.pullback24hPct, 1)}</b>`);
+  }
+  if (payload.discovery?.topHoldersPct !== undefined && payload.discovery.topHoldersPct > 35) {
+    volParts.push(`⚠️ Top10 <b>${formatPct(payload.discovery.topHoldersPct, 1)}</b>`);
+  }
+  lines.push(volParts.join(" · "));
 
   if (payload.smartLpEnabled) {
     lines.push(escapeHtml(formatSmartLpLine(payload.smartLp)));

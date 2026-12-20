@@ -176,11 +176,10 @@ export function aggregateSmartLpOpen(
 
 export function formatSmartLpLine(confluence: SmartLpConfluence | undefined): string {
   if (!confluence || confluence.totalWallets === 0) {
-    return "🧠 SmartLP: 0 (Market murni)";
+    return "🧠 SmartLP 0 (Market murni)";
   }
-  const groupTag = confluence.abcGroupCount > 0 ? `${confluence.abcGroupCount}/3 grup` : "Pre-IPO";
-  const detail = `${confluence.groups.join("+")} · ${confluence.inRangeWallets}/${confluence.totalWallets} In · ${confluence.totalBalSol.toFixed(1)} SOL`;
-  return `🧠 SmartLP: ${groupTag} (${detail})`;
+  const groupTag = confluence.abcGroupCount > 0 ? `${confluence.abcGroupCount}/3` : "D";
+  return `🧠 SmartLP ${groupTag} (${confluence.inRangeWallets}/${confluence.totalWallets} In · ${confluence.totalBalSol.toFixed(1)} SOL)`;
 }
 
 export function formatSmartLpCompact(
@@ -188,7 +187,7 @@ export function formatSmartLpCompact(
 ): string | undefined {
   if (!confluence || confluence.totalWallets === 0) return undefined;
   const tag = confluence.abcGroupCount > 0 ? `${confluence.abcGroupCount}/3` : "D";
-  return `🧠 ${tag} (${confluence.inRangeWallets}/${confluence.totalWallets} In)`;
+  return `🧠 ${tag}`;
 }
 
 async function mapLimit<T, R>(

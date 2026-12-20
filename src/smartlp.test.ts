@@ -113,11 +113,11 @@ describe("aggregateSmartLpOpen", () => {
     assert.equal(pre.totalWallets, 1);
     assert.equal(pre.inRangeWallets, 1);
 
-    assert.equal(formatSmartLpLine(alpha), "🧠 SmartLP: 2/3 grup (A+B · 1/2 In · 35.5 SOL)");
-    assert.equal(formatSmartLpCompact(alpha), "🧠 2/3 (1/2 In)");
-    assert.equal(formatSmartLpLine(pre), "🧠 SmartLP: Pre-IPO (D · 1/1 In · 4.5 SOL)");
-    assert.equal(formatSmartLpCompact(pre), "🧠 D (1/1 In)");
-    assert.equal(formatSmartLpLine(undefined), "🧠 SmartLP: 0 (Market murni)");
+    assert.equal(formatSmartLpLine(alpha), "🧠 SmartLP 2/3 (1/2 In · 35.5 SOL)");
+    assert.equal(formatSmartLpCompact(alpha), "🧠 2/3");
+    assert.equal(formatSmartLpLine(pre), "🧠 SmartLP D (1/1 In · 4.5 SOL)");
+    assert.equal(formatSmartLpCompact(pre), "🧠 D");
+    assert.equal(formatSmartLpLine(undefined), "🧠 SmartLP 0 (Market murni)");
     assert.equal(formatSmartLpCompact(undefined), undefined);
   });
 });

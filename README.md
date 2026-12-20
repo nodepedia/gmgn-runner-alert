@@ -59,23 +59,24 @@ GMGN /v1/market/rank (interval 5m, limit 100, order volume)   tiap 30 detik
 **Runner (real-time):**
 
 ```
-🚀 $THREE — Runner Alert
-
-MC $1.05M · Vol 5m $42.3K · PB24h -18.7% · ST 🟢 bullish
-Pool 80/1% · TVL $21.4K · F30m 0.44% ($93) · Trd30m 37 · Top10 13.0%
-🧠 SmartLP: 2/3 grup (A+B · 2/3 In · 15.0 SOL)
+🚀 $TWO · MC $2.30M · 🟢 ST
+Pool 100/1% · TVL $62.5K · F30m 0.25%
+Vol 5m $24.5K · PB -28.7%
+🧠 SmartLP 3/3 (6/10 In · 102.6 SOL)
 [ 📋 Copy CA ] [ GMGN ] [ Meteora ]
 ```
+
+*(Angka `⚠️ Top10` hanya muncul bila konsentrasi holder teratas `> 35%`.)*
 
 **Watchlist (tiap 30 menit):**
 
 ```
-👀 Watchlist · 2 token · 20:15 WIB
-semua filter lolos · $5.0K ≤ vol 5m < $20.0K
+👀 Watchlist · 3 token · 15:30 WIB
 
-1. $THREE · MC $1.05M · vol $12.4K · 80/1% F30m 0.44% · PB -18.7% · 🧠 2/3 (2/3 In)
-2. $LAURA · MC $1.45M · vol $8.2K · 100/2% F30m 0.08% · PB -18.0% · 🧠 1/3 (3/3 In)
-[ 📋 $THREE ] [ 📋 $LAURA ]
+1. $TWO · PB -29% · F30m 0.25% · 🧠 3/3
+2. $THREE · PB -19% · F30m 0.44% · 🧠 2/3
+3. $LAURA · PB -18% · F30m 0.08% · 🧠 1/3
+[ 📋 $TWO ] [ 📋 $THREE ] [ 📋 $LAURA ]
 ```
 
 Bot ini **hanya memantau** (read-only watcher) dan tidak memiliki fitur/tombol transaksi on-chain.
