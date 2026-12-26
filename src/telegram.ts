@@ -4,6 +4,11 @@ import { escapeHtml, formatBaseFee, formatFeeRatioPct, formatPct, formatUsd } fr
 import type { DlmmPoolRef, PoolDiscovery30m } from "./meteora.js";
 import { buildWatchlist, type InlineButton } from "./report.js";
 import { formatSmartLpLine, type SmartLpConfluence } from "./smartlp.js";
+import {
+  buildClusterAlertKeyboard,
+  buildClusterAlertMessage,
+  type ClusterAlertPayload,
+} from "./cluster-alert-core.js";
 
 export interface AlertPayload {
   mint: string;
@@ -135,6 +140,14 @@ async function broadcast(text: string, keyboard?: Keyboard): Promise<void> {
 export async function sendAlert(payload: AlertPayload): Promise<void> {
   await broadcast(buildMessage(payload), buildKeyboard(payload.mint, payload.pool?.address));
   log.info(`alert sent $${payload.symbol}`, { mint: payload.mint });
+}
+
+export async function sendClusterAlert(payload: ClusterAlertPayload): Promise<void> {
+  await broadcast(
+    buildClusterAlertMessage(payload),
+    buildClusterAlertKeyboard(payload.mint, payload.pool.address),
+  );
+  log.info(`cluster alert sent $${payload.symbol ?? "?"}`, { mint: payload.mint });
 }
 
 /**

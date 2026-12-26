@@ -37,6 +37,26 @@ Runner punya cooldown `COOLDOWN_MINUTES` (default 60). Watchlist **tanpa cooldow
 
 Runner yang lolos masih melewati **Supertrend** (default nyala, candle tertutup terakhir dari pool DLMM `Token/SOL` terpilih). Watchlist tidak memakai gerbang ini kecuali `SUPERTREND_WATCHLIST=true`.
 
+## Cluster #5 Open Alert (read-only)
+
+Jalur alert ketiga khusus 6 wallet berlabel `C5:` di `SMART_LP_WATCHLIST`:
+
+- **Pemicu:** minimal `CLUSTER_ALERT_MIN_WALLETS` (default 2) wallet C5 berbeda membuka posisi LP baru pada mint `Token/SOL` yang sama dalam `CLUSTER_ALERT_WINDOW_MIN` (default 60) menit. Episode baru hanya dimulai saat mint berpindah dari 0 -> >=1 wallet C5 aktif; semua wallet menutup = episode ditutup.
+- **Anti-spam:** cold-start seeding diam-diam (termasuk `--warmup` dan boot pertama), cooldown per mint `CLUSTER_ALERT_COOLDOWN_MIN` (default 240 menit) disimpan di SQLite `data/bot.db`. Fetch `portfolio/open` yang gagal untuk sebagian wallet mempertahankan state terakhir wallet itu agar tidak memicu episode palsu.
+- **Polling:** 6 wallet C5 dicek tiap `CLUSTER_ALERT_REFRESH_MS` (default 90 detik), terpisah dari cache 18 Smart LP inti (tetap 4 menit).
+- **Pagar Opsi A (fail-closed):** pool wajib DLMM `Token/SOL` non-blacklist milik C5; `top_holders_pct <= CLUSTER_ALERT_MAX_TOP10_PCT` (default 45%), dan data Top10 yang gagal diambil = ditolak (alasan tercatat di log). Sengaja **tanpa** batas `MIN_MARKET_CAP`, `MIN_AGE_HOURS`, `MIN_TOTAL_FEE_SOL`, `MIN_VOL5M_USD`, maupun Supertrend. `DRY_RUN=true` hanya mencetak pesan ke log.
+
+Format pesan (peringatan hanya muncul bila perlu):
+
+```
+🧠 C5 OPEN · $TAPP · 2/6w (11m)
+Pool 100/1% · TVL $84.3K · F30m 0.52%
+MC $788K · Bal 2.1 SOL · In 2/2
+[ 📋 Copy CA ] [ GMGN ] [ Meteora ]
+```
+
+`⚠️ Top10 XX%` hanya tampil bila Top10 `> 35%`; `⚠️ Low MC` hanya tampil bila MCap `< $750K` atau `MC n/a`.
+
 ## Alur
 
 ```
@@ -111,6 +131,8 @@ Edit `strat.conf` kapan saja; perubahan aktif di siklus berikutnya tanpa restart
 | filter | `MIN_DLMM_BIN_STEP` / `MIN_DLMM_FEE_TVL_30M_PCT` | 80 / 0.03 |
 | filter | `MIN_DLMM_TRADERS_30M` / `MAX_TOP10_HOLDERS_PCT` / `ATH_TOLERANCE` | 10 / 45 / 0.98 |
 | smartlp | `SMART_LP_ENABLED` / `SMART_LP_REFRESH_MS` / `SMART_LP_MIN_GROUPS` | true / 240000 / 0 |
+| cluster | `CLUSTER_ALERT_ENABLED` / `CLUSTER_ALERT_MIN_WALLETS` / `CLUSTER_ALERT_WINDOW_MIN` | true / 2 / 60 |
+| cluster | `CLUSTER_ALERT_COOLDOWN_MIN` / `CLUSTER_ALERT_MAX_TOP10_PCT` / `CLUSTER_ALERT_REFRESH_MS` | 240 / 45 / 90000 |
 | runtime | `POLL_INTERVAL_MS` / `MAX_CANDIDATES_PER_CYCLE` / `COOLDOWN_MINUTES` | 30000 / 35 / 60 |
 | runtime | `DRY_RUN` / `DB_PATH` | false / data/bot.db |
 | cache | `INFO_CACHE_MS` / `SECURITY_CACHE_MS` / `METEORA_CACHE_MS` | 55000 / 3600000 / 180000 |

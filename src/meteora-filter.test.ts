@@ -144,6 +144,8 @@ describe("parseDiscovery30m", () => {
           swap_count: 88,
           token_x: {
             address: MINT,
+            symbol: "TAPP",
+            market_cap: 788_000,
             top_holders_pct: 23.1,
             dev_balance_pct: 0.5,
             organic_score: 78.4,
@@ -163,6 +165,8 @@ describe("parseDiscovery30m", () => {
     assert.equal(parsed.devBalancePct, 0.5);
     assert.equal(parsed.organicScore, 78.4);
     assert.equal(parsed.organicLabel, "medium");
+    assert.equal(parsed.symbol, "TAPP");
+    assert.equal(parsed.marketCap, 788_000);
   });
 
   it("returns undefined when no matching dlmm Token/SOL row exists", () => {

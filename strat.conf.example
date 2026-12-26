@@ -62,6 +62,25 @@ SMART_LP_REFRESH_MS=240000
 # Minimal grup independen A/B/C (0 = hanya tampil badge & urutan watchlist, 1..3 = filter).
 SMART_LP_MIN_GROUPS=0
 
+# --- Cluster #5 Open Alert (read-only, 6 wallet C5:) ----------------------
+# Alert saat >= CLUSTER_ALERT_MIN_WALLETS wallet C5 membuka LP Token/SOL baru
+# pada mint yang sama dalam jendela CLUSTER_ALERT_WINDOW_MIN menit.
+# Cold-start diam-diam; fetch wallet gagal mempertahankan state terakhir.
+# Pagar Opsi A: pool DLMM Token/SOL non-blacklist + Top10 <= batas (fail-closed).
+# Tanpa batas MIN_MARKET_CAP, MIN_AGE_HOURS, MIN_TOTAL_FEE_SOL, MIN_VOL5M_USD,
+# dan tanpa Supertrend. Cooldown per mint disimpan di SQLite.
+CLUSTER_ALERT_ENABLED=true
+# Minimal wallet C5 berbeda dalam satu episode (bulat 2..6).
+CLUSTER_ALERT_MIN_WALLETS=2
+# Jendela episode sejak 0 -> >=1 wallet C5 aktif (menit, bulat 5..1440).
+CLUSTER_ALERT_WINDOW_MIN=60
+# Cooldown alert per mint (menit, bulat 5..10080; default 240 = 4 jam).
+CLUSTER_ALERT_COOLDOWN_MIN=240
+# Batas atas Top-10 holder % (angka 1..100; default 45; gagal ambil = tolak).
+CLUSTER_ALERT_MAX_TOP10_PCT=45
+# Polling khusus 6 wallet C5 (ms, bulat 30000..600000; default 90000 = 90 dtk).
+CLUSTER_ALERT_REFRESH_MS=90000
+
 # --- Siklus ---------------------------------------------------------------
 # Jeda antar siklus setelah siklus sebelumnya selesai.
 POLL_INTERVAL_MS=30000

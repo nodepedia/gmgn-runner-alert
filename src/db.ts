@@ -27,6 +27,12 @@ db.exec(`
     fetched_at INTEGER NOT NULL
   );
 `);
+db.exec(`
+  CREATE TABLE IF NOT EXISTS cluster_alert_cooldown (
+    mint TEXT PRIMARY KEY,
+    last_alert_at INTEGER NOT NULL
+  );
+`);
 
 export interface TokenState {
   mint: string;
@@ -148,4 +154,24 @@ export function setCache(key: string, value: unknown): void {
 /** Drop cache rows older than the longest TTL we ever ask for. */
 export function pruneCache(maxAgeMs = 24 * 60 * 60_000): void {
   cachePruneStmt.run(Date.now() - maxAgeMs);
+}
+
+const clusterCooldownSelectStmt = db.prepare(
+  "SELECT last_alert_at FROM cluster_alert_cooldown WHERE mint = ?",
+);
+const clusterCooldownUpsertStmt = db.prepare(`
+  INSERT INTO cluster_alert_cooldown (mint, last_alert_at)
+  VALUES (?, ?)
+  ON CONFLICT(mint) DO UPDATE SET last_alert_at = excluded.last_alert_at
+`);
+
+export function getClusterAlertLastAt(mint: string): number | undefined {
+  const row = clusterCooldownSelectStmt.get(mint) as
+    | { last_alert_at: number }
+    | undefined;
+  return row ? Number(row.last_alert_at) : undefined;
+}
+
+export function setClusterAlertLastAt(mint: string, atMs: number): void {
+  clusterCooldownUpsertStmt.run(mint, Math.floor(atMs));
 }

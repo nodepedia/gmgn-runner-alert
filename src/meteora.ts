@@ -103,28 +103,45 @@ async function fetchDlmmRawPools(mint: string): Promise<unknown[]> {
   return rows;
 }
 
+async function loadMeteoraSolPools(mint: string): Promise<MeteoraSolPoolCache | null> {
+  const cached = getCache<MeteoraSolPoolCache>(poolsCacheKey(mint), config.scan.meteoraCacheMs);
+  if (cached) return cached;
+
+  try {
+    const raw = await fetchDlmmRawPools(mint);
+    const solPools = parseDlmmSolPools(raw, mint);
+    const entry = { solPools, totalDlmmPools: raw.length };
+    setCache(poolsCacheKey(mint), entry);
+    return entry;
+  } catch (error) {
+    log.warn("meteora dlmm pools fetch failed", {
+      mint,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
+
+/**
+ * All parsed non-blacklisted DLMM Token/SOL pools for `mint`, without applying
+ * the runner/watchlist MIN_TVL_USD / MIN_DLMM_BIN_STEP filters.
+ */
+export async function getMeteoraSolPools(
+  mint: string,
+): Promise<{ available: boolean; pools: DlmmPoolRef[] }> {
+  const cached = await loadMeteoraSolPools(mint);
+  if (!cached) return { available: false, pools: [] };
+  return { available: true, pools: cached.solPools };
+}
+
 /**
  * Fetches eligible DLMM Token/SOL pools for `mint` and caches the raw parsed
  * list. Selection against `MIN_TVL_USD` / `MIN_DLMM_BIN_STEP` runs on every
  * call so `strat.conf` hot-reloads take effect immediately.
  */
 export async function getMeteoraPool(mint: string): Promise<MeteoraPoolResult> {
-  let cached = getCache<MeteoraSolPoolCache>(poolsCacheKey(mint), config.scan.meteoraCacheMs);
-
-  if (!cached) {
-    try {
-      const raw = await fetchDlmmRawPools(mint);
-      const solPools = parseDlmmSolPools(raw, mint);
-      cached = { solPools, totalDlmmPools: raw.length };
-      setCache(poolsCacheKey(mint), cached);
-    } catch (error) {
-      log.warn("meteora dlmm pools fetch failed", {
-        mint,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return { available: false, poolCount: 0 };
-    }
-  }
+  const cached = await loadMeteoraSolPools(mint);
+  if (!cached) return { available: false, poolCount: 0 };
 
   const picked = selectBestDlmmSolPool(cached.solPools, {
     minTvlUsd: config.scan.minTvlUsd,

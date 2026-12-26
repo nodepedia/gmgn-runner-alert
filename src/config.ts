@@ -138,6 +138,15 @@ export const config = {
     /** 0 = badge & sort only; 1..3 = require minimum independent A/B/C groups. */
     minGroups: intInRange("SMART_LP_MIN_GROUPS", 0, 0, 3),
   },
+  /** Cluster #5 (6 wallet C5:) read-only new LP open alert. */
+  clusterAlert: {
+    enabled: bool("CLUSTER_ALERT_ENABLED", true),
+    minWallets: intInRange("CLUSTER_ALERT_MIN_WALLETS", 2, 2, 6),
+    windowMin: intInRange("CLUSTER_ALERT_WINDOW_MIN", 60, 5, 1_440),
+    cooldownMin: intInRange("CLUSTER_ALERT_COOLDOWN_MIN", 240, 5, 10_080),
+    maxTop10Pct: floatInRange("CLUSTER_ALERT_MAX_TOP10_PCT", 45, 1, 100),
+    refreshMs: intInRange("CLUSTER_ALERT_REFRESH_MS", 90_000, 30_000, 600_000),
+  },
   report: {
     /** digest = one message per cycle, individual = one message per token. */
     mode: (process.env.REPORT_MODE ?? "digest").trim().toLowerCase() === "individual"
@@ -203,6 +212,12 @@ export function summarizeConfig() {
     smartLpEnabled: config.smartLp.enabled,
     smartLpRefreshMs: config.smartLp.refreshMs,
     smartLpMinGroups: config.smartLp.minGroups,
+    clusterAlertEnabled: config.clusterAlert.enabled,
+    clusterAlertMinWallets: config.clusterAlert.minWallets,
+    clusterAlertWindowMin: config.clusterAlert.windowMin,
+    clusterAlertCooldownMin: config.clusterAlert.cooldownMin,
+    clusterAlertMaxTop10Pct: config.clusterAlert.maxTop10Pct,
+    clusterAlertRefreshMs: config.clusterAlert.refreshMs,
     cooldownMinutes: config.scan.cooldownMinutes,
     athTolerance: config.scan.athTolerance,
     infoCacheMs: config.scan.infoCacheMs,

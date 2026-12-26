@@ -10,7 +10,16 @@ type Value = string | number | boolean | string[];
 
 export interface FieldSpec {
   key: string;
-  group: "gmgn" | "telegram" | "filter" | "smartlp" | "runtime" | "cache" | "supertrend" | "report";
+  group:
+    | "gmgn"
+    | "telegram"
+    | "filter"
+    | "smartlp"
+    | "cluster"
+    | "runtime"
+    | "cache"
+    | "supertrend"
+    | "report";
   label: string;
   secret?: boolean;
   /** Applied in memory but only takes effect after a restart. */
@@ -396,6 +405,67 @@ export const FIELDS: FieldSpec[] = [
     },
     { integer: true, min: 0, max: 3 },
   ),
+  // --- Cluster #5 open alert (6 wallet C5:, read-only) ---------------------
+  boolField(
+    "CLUSTER_ALERT_ENABLED",
+    "cluster",
+    "enable Cluster #5 open alert",
+    () => config.clusterAlert.enabled,
+    (value) => {
+      config.clusterAlert.enabled = value;
+    },
+  ),
+  numberField(
+    "CLUSTER_ALERT_MIN_WALLETS",
+    "cluster",
+    "min distinct C5 wallets (2..6)",
+    () => config.clusterAlert.minWallets,
+    (value) => {
+      config.clusterAlert.minWallets = value;
+    },
+    { integer: true, min: 2, max: 6 },
+  ),
+  numberField(
+    "CLUSTER_ALERT_WINDOW_MIN",
+    "cluster",
+    "episode window (minutes)",
+    () => config.clusterAlert.windowMin,
+    (value) => {
+      config.clusterAlert.windowMin = value;
+    },
+    { integer: true, min: 5, max: 1_440 },
+  ),
+  numberField(
+    "CLUSTER_ALERT_COOLDOWN_MIN",
+    "cluster",
+    "per-mint cooldown (minutes)",
+    () => config.clusterAlert.cooldownMin,
+    (value) => {
+      config.clusterAlert.cooldownMin = value;
+    },
+    { integer: true, min: 5, max: 10_080 },
+  ),
+  numberField(
+    "CLUSTER_ALERT_MAX_TOP10_PCT",
+    "cluster",
+    "max top-10 holders % (fail-closed)",
+    () => config.clusterAlert.maxTop10Pct,
+    (value) => {
+      config.clusterAlert.maxTop10Pct = value;
+    },
+    { min: 1, max: 100 },
+  ),
+  numberField(
+    "CLUSTER_ALERT_REFRESH_MS",
+    "cluster",
+    "C5 poll interval (ms)",
+    () => config.clusterAlert.refreshMs,
+    (value) => {
+      config.clusterAlert.refreshMs = value;
+    },
+    { integer: true, min: 30_000, max: 600_000 },
+  ),
+
   // --- Cycle ---------------------------------------------------------------
   numberField(
     "POLL_INTERVAL_MS",

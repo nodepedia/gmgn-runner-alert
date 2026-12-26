@@ -86,10 +86,20 @@ function extractBaseMint(pool: Record<string, unknown>): string | undefined {
   const my = asNonEmptyString(pool.tokenYMint);
   if (!mx || !my) return undefined;
 
-  if (mx === WSOL_MINT && !STABLE_MINTS.has(my)) return my;
-  if (my === WSOL_MINT && !STABLE_MINTS.has(mx)) return mx;
+  const tokenSol = extractTokenSolBaseMint(pool);
+  if (tokenSol) return tokenSol;
   if (STABLE_MINTS.has(my) && mx !== WSOL_MINT && !STABLE_MINTS.has(mx)) return mx;
   if (STABLE_MINTS.has(mx) && my !== WSOL_MINT && !STABLE_MINTS.has(my)) return my;
+  return undefined;
+}
+
+/** Strict Token/SOL pair: one side WSOL, the other not WSOL or a stablecoin. */
+export function extractTokenSolBaseMint(pool: Record<string, unknown>): string | undefined {
+  const mx = asNonEmptyString(pool.tokenXMint);
+  const my = asNonEmptyString(pool.tokenYMint);
+  if (!mx || !my) return undefined;
+  if (mx === WSOL_MINT && my !== WSOL_MINT && !STABLE_MINTS.has(my)) return my;
+  if (my === WSOL_MINT && mx !== WSOL_MINT && !STABLE_MINTS.has(mx)) return mx;
   return undefined;
 }
 
@@ -211,12 +221,14 @@ async function mapLimit<T, R>(
   return out;
 }
 
-async function fetchWalletOpen(
+export async function fetchSmartLpWalletOpen(
   wallet: SmartLpWallet,
-): Promise<{ result: SmartLpWalletOpenResult; ok: boolean }> {
+): Promise<{ result: SmartLpWalletOpenResult; ok: boolean; complete: boolean }> {
   const pools: unknown[] = [];
   let page = 1;
   let ok = false;
+  let complete = true;
+  let hasNext = false;
 
   while (page <= MAX_PAGES) {
     try {
@@ -230,11 +242,15 @@ async function fetchWalletOpen(
       }
       const json: unknown = await response.json();
       if (!isRecord(json)) throw new Error("non-object JSON");
-      if (Array.isArray(json.pools)) pools.push(...json.pools);
+      if (!Array.isArray(json.pools)) throw new Error("missing pools array");
+      pools.push(...json.pools);
       ok = true;
-      if (json.hasNext !== true) break;
+      hasNext = json.hasNext === true;
+      if (!hasNext) break;
       page += 1;
     } catch (error) {
+      complete = false;
+      hasNext = false;
       log.warn(`smartlp fetch failed ${wallet.label}`, {
         page,
         error: error instanceof Error ? error.message : String(error),
@@ -243,7 +259,8 @@ async function fetchWalletOpen(
     }
   }
 
-  return { result: { wallet, pools }, ok };
+  if (!ok || hasNext) complete = false;
+  return { result: { wallet, pools }, ok, complete };
 }
 
 let snapshot = new Map<string, SmartLpConfluence>();
@@ -257,7 +274,7 @@ async function refresh(refreshMs: number): Promise<void> {
   inflight = (async () => {
     const startedAt = Date.now();
     try {
-      const fetched = await mapLimit(SMART_LP_WATCHLIST, CONCURRENCY, fetchWalletOpen);
+      const fetched = await mapLimit(SMART_LP_WATCHLIST, CONCURRENCY, fetchSmartLpWalletOpen);
       const okCount = fetched.filter((item) => item.ok).length;
       if (okCount > 0) {
         snapshot = aggregateSmartLpOpen(fetched.map((item) => item.result));

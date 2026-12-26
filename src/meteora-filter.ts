@@ -25,6 +25,9 @@ export interface PoolDiscovery30m {
   devBalancePct?: number;
   organicScore?: number;
   organicLabel?: string;
+  /** Base token symbol and market cap from the same discovery row. */
+  symbol?: string;
+  marketCap?: number;
 }
 
 export type PoolRejectReason = "no_dlmm_sol_pool" | "bin_step" | "tvl";
@@ -191,6 +194,8 @@ export function parseDiscovery30m(
   const devBalancePct = asFinite(baseToken?.dev_balance_pct);
   const organicScore = asFinite(baseToken?.organic_score);
   const organicLabel = asNonEmptyString(baseToken?.organic_score_label);
+  const symbol = asNonEmptyString(baseToken?.symbol);
+  const marketCap = asFinite(baseToken?.market_cap);
 
   return {
     feeActiveTvl30mPct,
@@ -200,6 +205,8 @@ export function parseDiscovery30m(
     devBalancePct,
     organicScore,
     organicLabel,
+    symbol,
+    marketCap,
   };
 }
 

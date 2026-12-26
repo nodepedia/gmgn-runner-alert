@@ -19,6 +19,7 @@ import { canAlert, getState, pruneCache, recordAlert, recordWarmup } from "./db.
 import { initStrat, printEffectiveConfig, reloadStratIfChanged } from "./strat.js";
 import { buildWatchlist, sortWatchlist } from "./report.js";
 import { ensureSmartLpReady, getSmartLpConfluence } from "./smartlp.js";
+import { maybeRunClusterAlert } from "./cluster-alert.js";
 import {
   buildMessage,
   sendAlert,
@@ -358,6 +359,7 @@ async function runCycle(options: { warmup?: boolean } = {}): Promise<void> {
       enabled: config.smartLp.enabled,
       refreshMs: config.smartLp.refreshMs,
     });
+    await maybeRunClusterAlert({ force: warmup });
 
     const rank = await getTrending();
     // market/rank is the heaviest call in the cycle; give the IP bucket a
