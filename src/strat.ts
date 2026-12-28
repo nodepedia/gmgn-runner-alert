@@ -1,6 +1,11 @@
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import { config, type SupertrendOnError, type SupertrendSource } from "./config.js";
+import {
+  config,
+  parseEntrybotUsername,
+  type SupertrendOnError,
+  type SupertrendSource,
+} from "./config.js";
 import { pacer } from "./gmgn.js";
 import { log } from "./logger.js";
 import { meteoraTimeframe } from "./ohlcv.js";
@@ -114,6 +119,23 @@ function optionalThreadField(
       }
       return parsed > 0 ? parsed : undefined;
     },
+  };
+}
+
+function optionalUsernameField(
+  key: string,
+  group: FieldSpec["group"],
+  label: string,
+  read: () => string | undefined,
+  write: (value: string | undefined) => void,
+): FieldSpec {
+  return {
+    key,
+    group,
+    label,
+    read,
+    write: (value) => write(value as string | undefined),
+    parse: (raw) => parseEntrybotUsername(raw),
   };
 }
 
@@ -289,6 +311,15 @@ export const FIELDS: FieldSpec[] = [
     () => config.telegram.watchlistSilent,
     (value) => {
       config.telegram.watchlistSilent = value;
+    },
+  ),
+  optionalUsernameField(
+    "ENTRYBOT_USERNAME",
+    "telegram",
+    "username bot entry deep-link (kosong=nonaktif)",
+    () => config.telegram.entrybotUsername,
+    (value) => {
+      config.telegram.entrybotUsername = value;
     },
   ),
 

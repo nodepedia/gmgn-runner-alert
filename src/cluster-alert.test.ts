@@ -487,4 +487,19 @@ describe("Cluster #5 Telegram formatter", () => {
       assert.equal("text" in button, true);
     }
   });
+
+  it("adds a full-width Entry spot:double deep-link row when entrybotUsername is set", () => {
+    for (const username of ["meteoraentrybot", "@meteoraentrybot", " @meteoraentrybot "]) {
+      const keyboard = buildClusterAlertKeyboard(MINT_A, POOL.address, username);
+      assert.equal(keyboard.inline_keyboard.length, 2);
+      assert.deepEqual(keyboard.inline_keyboard[1], [
+        {
+          text: "🎯 Entry spot:double",
+          url: `https://t.me/meteoraentrybot?start=sd_${MINT_A}`,
+        },
+      ]);
+    }
+    assert.equal(buildClusterAlertKeyboard(MINT_A, POOL.address, "").inline_keyboard.length, 1);
+    assert.equal(buildClusterAlertKeyboard(MINT_A, POOL.address).inline_keyboard.length, 1);
+  });
 });

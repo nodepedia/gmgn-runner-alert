@@ -17,8 +17,9 @@ delete process.env.TELEGRAM_THREAD_RUNNER;
 delete process.env.TELEGRAM_THREAD_CLUSTER;
 delete process.env.TELEGRAM_THREAD_WATCHLIST;
 delete process.env.WATCHLIST_SILENT;
+delete process.env.ENTRYBOT_USERNAME;
 
-const { config, summarizeConfig } = await import("./config.js");
+const { config, summarizeConfig, parseEntrybotUsername } = await import("./config.js");
 const {
   buildKeyboard,
   buildMessage,
@@ -92,10 +93,12 @@ const TELEGRAM_BASELINE = {
   chatIds: [...config.telegram.chatIds],
   threads: { ...config.telegram.threads },
   watchlistSilent: config.telegram.watchlistSilent,
+  entrybotUsername: config.telegram.entrybotUsername,
 };
 const STRAT_BASELINE = {
   threads: { ...config.telegram.threads },
   watchlistSilent: config.telegram.watchlistSilent,
+  entrybotUsername: config.telegram.entrybotUsername,
 };
 
 const originalFetch = globalThis.fetch;
@@ -126,6 +129,7 @@ function restoreTelegramConfig(): void {
   config.telegram.chatIds = [...TELEGRAM_BASELINE.chatIds];
   config.telegram.threads = { ...TELEGRAM_BASELINE.threads };
   config.telegram.watchlistSilent = TELEGRAM_BASELINE.watchlistSilent;
+  config.telegram.entrybotUsername = TELEGRAM_BASELINE.entrybotUsername;
 }
 
 afterEach(() => {
@@ -133,6 +137,7 @@ afterEach(() => {
   restoreTelegramConfig();
   config.telegram.threads = { ...STRAT_BASELINE.threads };
   config.telegram.watchlistSilent = STRAT_BASELINE.watchlistSilent;
+  config.telegram.entrybotUsername = STRAT_BASELINE.entrybotUsername;
 });
 
 describe("Runner / Watchlist formatters", () => {
@@ -188,7 +193,14 @@ describe("Runner / Watchlist formatters", () => {
     assert.equal(lines[1], "");
     assert.match(lines[2] ?? "", /^1\. <b>\$TAPP<\/b>/);
     assert.equal(part.keyboard.inline_keyboard[0]?.[0]?.copy_text?.text, MINT);
+    assert.equal(part.keyboard.inline_keyboard.length, 1);
     assert.equal(part.tokens, 1);
+
+    // Watchlist keyboard stays Copy-CA only even when the entrybot deep link is enabled.
+    config.telegram.entrybotUsername = "meteoraentrybot";
+    const withEntrybot = buildWatchlist([BASE_PAYLOAD], 0);
+    assert.equal(withEntrybot.keyboard.inline_keyboard.length, 1);
+    assert.ok(withEntrybot.keyboard.inline_keyboard.flat().every((button) => !button.url));
 
     const dropped = buildWatchlist([BASE_PAYLOAD], 2);
     assert.match(dropped.text, /\n<i>\+2 lainnya \(tercatat di log\)<\/i>$/);
@@ -204,6 +216,30 @@ describe("Runner / Watchlist formatters", () => {
     assert.ok(flat.every((button) => !("callback_data" in button)));
     assert.equal(buildKeyboard(MINT).inline_keyboard[0]?.length, 2);
     assert.equal(buildClusterAlertKeyboard(MINT, POOL.address).inline_keyboard[0]?.length, 3);
+  });
+
+  it("adds a full-width Entry spot:double deep-link row for Runner and Cluster #5 when configured", () => {
+    const expectedUrl = `https://t.me/meteoraentrybot?start=sd_${MINT}`;
+    for (const username of ["meteoraentrybot", "@meteoraentrybot", " @meteoraentrybot "]) {
+      const runner = buildKeyboard(MINT, POOL.address, username);
+      assert.equal(runner.inline_keyboard.length, 2);
+      assert.deepEqual(runner.inline_keyboard[1], [
+        { text: "🎯 Entry spot:double", url: expectedUrl },
+      ]);
+      assert.equal(runner.inline_keyboard[0]?.length, 3);
+
+      const cluster = buildClusterAlertKeyboard(MINT, POOL.address, username);
+      assert.equal(cluster.inline_keyboard.length, 2);
+      assert.deepEqual(cluster.inline_keyboard[1], [
+        { text: "🎯 Entry spot:double", url: expectedUrl },
+      ]);
+      assert.equal(cluster.inline_keyboard[0]?.length, 3);
+    }
+
+    assert.equal(buildKeyboard(MINT, POOL.address).inline_keyboard.length, 1);
+    assert.equal(buildKeyboard(MINT, POOL.address, "").inline_keyboard.length, 1);
+    assert.equal(buildClusterAlertKeyboard(MINT, POOL.address).inline_keyboard.length, 1);
+    assert.equal(buildClusterAlertKeyboard(MINT, POOL.address, "").inline_keyboard.length, 1);
   });
 });
 
@@ -231,6 +267,7 @@ describe("Telegram payload, routing, and fallback", () => {
     config.telegram.chatIds = ["1001"];
     config.telegram.threads = { runner: 11, cluster: 22, watchlist: 33 };
     config.telegram.watchlistSilent = true;
+    config.telegram.entrybotUsername = "meteoraentrybot";
 
     await sendAlert(BASE_PAYLOAD);
     await sendClusterAlert(CLUSTER_BASE);
@@ -248,6 +285,18 @@ describe("Telegram payload, routing, and fallback", () => {
     assert.match(String(calls[0]!.body.text), /^🟢 <b>RUNNER<\/b>/);
     assert.match(String(calls[1]!.body.text), /^🟣 <b>CLUSTER #5<\/b>/);
     assert.match(String(calls[2]!.body.text), /^📋 <b>WATCHLIST<\/b>/);
+    const runnerMarkup = calls[0]!.body.reply_markup as {
+      inline_keyboard: Array<Array<{ text: string; url?: string }>>;
+    };
+    const clusterMarkup = calls[1]!.body.reply_markup as {
+      inline_keyboard: Array<Array<{ text: string; url?: string }>>;
+    };
+    assert.deepEqual(runnerMarkup.inline_keyboard[1], [
+      { text: "🎯 Entry spot:double", url: `https://t.me/meteoraentrybot?start=sd_${MINT}` },
+    ]);
+    assert.deepEqual(clusterMarkup.inline_keyboard[1], [
+      { text: "🎯 Entry spot:double", url: `https://t.me/meteoraentrybot?start=sd_${MINT}` },
+    ]);
     assert.equal((calls[2]!.body.reply_markup as { inline_keyboard: unknown[][] }).inline_keyboard.length, 1);
 
     calls = [];
@@ -286,11 +335,12 @@ describe("Telegram payload, routing, and fallback", () => {
     assert.ok(retryKeyboard.every((button) => !("copy_text" in button)));
   });
 
-  it("Cluster fallback preserves the URL buttons and its thread id", async () => {
+  it("Cluster fallback preserves the URL buttons, deep-link row, and its thread id", async () => {
     installFetchMock();
     config.telegram.token = "test-token";
     config.telegram.chatIds = ["1001"];
     config.telegram.threads = { runner: undefined, cluster: 22, watchlist: undefined };
+    config.telegram.entrybotUsername = "meteoraentrybot";
     queuedResponses = [
       new Response("Bad Request: reply_markup copy_text invalid", { status: 400 }),
       okResponse(),
@@ -300,14 +350,51 @@ describe("Telegram payload, routing, and fallback", () => {
 
     assert.equal(calls.length, 2);
     for (const call of calls) assert.equal(call.body.message_thread_id, 22);
-    const retryKeyboard = (calls[1]!.body.reply_markup as {
+    const firstRows = (calls[0]!.body.reply_markup as {
       inline_keyboard: Array<Array<Record<string, unknown>>>;
-    }).inline_keyboard.flat();
+    }).inline_keyboard;
+    const retryRows = (calls[1]!.body.reply_markup as {
+      inline_keyboard: Array<Array<Record<string, unknown>>>;
+    }).inline_keyboard;
+    assert.equal(firstRows.length, 2);
+    assert.equal(retryRows.length, 2);
     assert.deepEqual(
-      retryKeyboard.map((button) => button.text),
+      retryRows[0]!.map((button) => button.text),
       ["GMGN", "Meteora"],
     );
-    assert.ok(retryKeyboard.every((button) => "url" in button && !("copy_text" in button)));
+    assert.deepEqual(retryRows[1], [
+      { text: "🎯 Entry spot:double", url: `https://t.me/meteoraentrybot?start=sd_${MINT}` },
+    ]);
+    assert.ok(retryRows.flat().every((button) => "url" in button && !("copy_text" in button)));
+  });
+
+  it("Runner fallback preserves the deep-link second row, URL buttons, and thread id", async () => {
+    installFetchMock();
+    config.telegram.token = "test-token";
+    config.telegram.chatIds = ["1001"];
+    config.telegram.threads = { runner: 11, cluster: undefined, watchlist: undefined };
+    config.telegram.entrybotUsername = "meteoraentrybot";
+    queuedResponses = [
+      new Response("Bad Request: copy_text button unsupported", { status: 400 }),
+      okResponse(),
+    ];
+
+    await sendAlert(BASE_PAYLOAD);
+
+    assert.equal(calls.length, 2);
+    for (const call of calls) assert.equal(call.body.message_thread_id, 11);
+    const retryRows = (calls[1]!.body.reply_markup as {
+      inline_keyboard: Array<Array<Record<string, unknown>>>;
+    }).inline_keyboard;
+    assert.equal(retryRows.length, 2);
+    assert.deepEqual(
+      retryRows[0]!.map((button) => button.text),
+      ["GMGN", "Meteora"],
+    );
+    assert.deepEqual(retryRows[1], [
+      { text: "🎯 Entry spot:double", url: `https://t.me/meteoraentrybot?start=sd_${MINT}` },
+    ]);
+    assert.ok(retryRows.flat().every((button) => "url" in button && !("copy_text" in button)));
   });
 
   it("sendTestMessage sends one concise message per configured topic, Watchlist silent", async () => {
@@ -354,29 +441,46 @@ describe("Telegram payload, routing, and fallback", () => {
 });
 
 describe("Telegram config and strat.conf parsing", () => {
-  it("has defaults undefined threads and watchlistSilent=true, and exposes them in summarizeConfig", () => {
+  it("has defaults undefined threads, entrybotUsername unset, watchlistSilent=true, and exposes them in summarizeConfig", () => {
     assert.equal(config.telegram.threads.runner, undefined);
     assert.equal(config.telegram.threads.cluster, undefined);
     assert.equal(config.telegram.threads.watchlist, undefined);
     assert.equal(config.telegram.watchlistSilent, true);
+    assert.equal(config.telegram.entrybotUsername, undefined);
     const summary = summarizeConfig();
     assert.equal(summary.telegramThreadRunner, null);
     assert.equal(summary.telegramThreadCluster, null);
     assert.equal(summary.telegramThreadWatchlist, null);
     assert.equal(summary.watchlistSilent, true);
+    assert.equal(summary.entrybotUsername, null);
     assert.equal(summary.telegram, "configured");
     assert.equal("token" in summary, false);
+  });
+
+  it("parses ENTRYBOT_USERNAME with trim/@ normalization, empty clear, and validation", () => {
+    assert.equal(parseEntrybotUsername(undefined), undefined);
+    assert.equal(parseEntrybotUsername(""), undefined);
+    assert.equal(parseEntrybotUsername("   "), undefined);
+    assert.equal(parseEntrybotUsername("@"), undefined);
+    assert.equal(parseEntrybotUsername("meteoraentrybot"), "meteoraentrybot");
+    assert.equal(parseEntrybotUsername("  @meteoraentrybot  "), "meteoraentrybot");
+    assert.equal(parseEntrybotUsername("@Meteora_Entry2"), "Meteora_Entry2");
+    for (const bad of ["-bad", "a", "abc", "bot name", "@@meteora", "bot-with-dash", "1botname"]) {
+      assert.throws(() => parseEntrybotUsername(bad), /Invalid ENTRYBOT_USERNAME/, bad);
+    }
   });
 
   it("exposes the new telegram fields in FIELDS and parses values from strat.conf", () => {
     config.telegram.threads = { runner: undefined, cluster: undefined, watchlist: undefined };
     config.telegram.watchlistSilent = true;
+    config.telegram.entrybotUsername = undefined;
     const telegramKeys = FIELDS.filter((field) => field.group === "telegram").map((field) => field.key);
     for (const key of [
       "TELEGRAM_THREAD_RUNNER",
       "TELEGRAM_THREAD_CLUSTER",
       "TELEGRAM_THREAD_WATCHLIST",
       "WATCHLIST_SILENT",
+      "ENTRYBOT_USERNAME",
     ]) {
       assert.ok(telegramKeys.includes(key), `missing ${key}`);
     }
@@ -387,6 +491,7 @@ describe("Telegram config and strat.conf parsing", () => {
         "TELEGRAM_THREAD_CLUSTER=0",
         "TELEGRAM_THREAD_WATCHLIST=",
         "WATCHLIST_SILENT=false",
+        "ENTRYBOT_USERNAME= @meteoraentrybot ",
       ].join("\n"),
     );
     assert.deepEqual(result.errors, []);
@@ -394,8 +499,33 @@ describe("Telegram config and strat.conf parsing", () => {
     assert.equal(config.telegram.threads.cluster, undefined);
     assert.equal(config.telegram.threads.watchlist, undefined);
     assert.equal(config.telegram.watchlistSilent, false);
+    assert.equal(config.telegram.entrybotUsername, "meteoraentrybot");
+    assert.equal(summarizeConfig().entrybotUsername, "meteoraentrybot");
     assert.ok(result.changes.some((change) => change.key === "TELEGRAM_THREAD_RUNNER" && change.to === 123));
     assert.ok(result.changes.some((change) => change.key === "WATCHLIST_SILENT" && change.to === false));
+    assert.ok(result.changes.some((change) => change.key === "ENTRYBOT_USERNAME" && change.to === "meteoraentrybot"));
+  });
+
+  it("strat.conf can reload/clear ENTRYBOT_USERNAME and rejects invalid usernames", () => {
+    config.telegram.entrybotUsername = "meteoraentrybot";
+    const cleared = applyStratText("ENTRYBOT_USERNAME=");
+    assert.deepEqual(cleared.errors, []);
+    assert.equal(config.telegram.entrybotUsername, undefined);
+    assert.equal(summarizeConfig().entrybotUsername, null);
+
+    const set = applyStratText("ENTRYBOT_USERNAME=@meteoraentrybot");
+    assert.deepEqual(set.errors, []);
+    assert.equal(config.telegram.entrybotUsername, "meteoraentrybot");
+
+    const bad = applyStratText("ENTRYBOT_USERNAME=bad name");
+    assert.equal(bad.errors.length, 1);
+    assert.match(bad.errors[0] ?? "", /ENTRYBOT_USERNAME/);
+    assert.equal(config.telegram.entrybotUsername, "meteoraentrybot");
+
+    const field = FIELDS.find((item) => item.key === "ENTRYBOT_USERNAME");
+    assert.equal(field?.parse(""), undefined);
+    assert.equal(field?.parse(" @meteoraentrybot "), "meteoraentrybot");
+    assert.throws(() => field?.parse("bad-name"), /Invalid ENTRYBOT_USERNAME/);
   });
 
   it("clears thread ids with 0/empty and rejects negative, fractional, or non-boolean values", () => {

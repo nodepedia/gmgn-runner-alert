@@ -32,6 +32,22 @@ function optionalPositiveInt(key: string): number | undefined {
   return parsed > 0 ? parsed : undefined;
 }
 
+const TELEGRAM_USERNAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{3,31}$/;
+
+/** ENTRYBOT_USERNAME: trim, strip leading @, empty = undefined; validate Telegram username. */
+export function parseEntrybotUsername(raw: string | undefined): string | undefined {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return undefined;
+  const username = trimmed.startsWith("@") ? trimmed.slice(1) : trimmed;
+  if (!username) return undefined;
+  if (!TELEGRAM_USERNAME_PATTERN.test(username)) {
+    throw new Error(
+      `Invalid ENTRYBOT_USERNAME: ${raw} (4..32 chars, letters/digits/underscore, start with letter)`,
+    );
+  }
+  return username;
+}
+
 function intInRange(key: string, fallback: number, min: number, max: number): number {
   const value = num(key, fallback);
   if (!Number.isInteger(value) || value < min || value > max) {
@@ -115,6 +131,8 @@ export const config = {
       watchlist: optionalPositiveInt("TELEGRAM_THREAD_WATCHLIST"),
     },
     watchlistSilent: bool("WATCHLIST_SILENT", true),
+    /** Bot entry untuk tombol deep-link 🎯 Entry spot:double; undefined = tombol disembunyikan. */
+    entrybotUsername: parseEntrybotUsername(process.env.ENTRYBOT_USERNAME),
   },
   scan: {
     interval: process.env.TRENDING_INTERVAL ?? "5m",
@@ -219,6 +237,7 @@ export function summarizeConfig() {
     telegramThreadCluster: config.telegram.threads.cluster ?? null,
     telegramThreadWatchlist: config.telegram.threads.watchlist ?? null,
     watchlistSilent: config.telegram.watchlistSilent,
+    entrybotUsername: config.telegram.entrybotUsername ?? null,
     interval: config.scan.interval,
     limit: config.scan.limit,
     minAgeHours: config.scan.minAgeHours,

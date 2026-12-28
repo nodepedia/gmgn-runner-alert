@@ -377,14 +377,23 @@ export function buildClusterAlertMessage(payload: ClusterAlertPayload): string {
 export function buildClusterAlertKeyboard(
   mint: string,
   poolAddress: string,
+  entrybotUsername?: string,
 ): { inline_keyboard: ClusterInlineButton[][] } {
-  return {
-    inline_keyboard: [
-      [
-        { text: "📋 Copy CA", copy_text: { text: mint } },
-        { text: "GMGN", url: `https://gmgn.ai/sol/token/${mint}` },
-        { text: "Meteora", url: `https://app.meteora.ag/dlmm/${poolAddress}` },
-      ],
+  const rows: ClusterInlineButton[][] = [
+    [
+      { text: "📋 Copy CA", copy_text: { text: mint } },
+      { text: "GMGN", url: `https://gmgn.ai/sol/token/${mint}` },
+      { text: "Meteora", url: `https://app.meteora.ag/dlmm/${poolAddress}` },
     ],
-  };
+  ];
+  const username = entrybotUsername?.trim().replace(/^@/, "");
+  if (username) {
+    rows.push([
+      {
+        text: "🎯 Entry spot:double",
+        url: `https://t.me/${username}?start=sd_${mint}`,
+      },
+    ]);
+  }
+  return { inline_keyboard: rows };
 }

@@ -85,7 +85,11 @@ export function buildMessage(payload: AlertPayload): string {
   return lines.join("\n");
 }
 
-export function buildKeyboard(mint: string, poolAddress?: string): TelegramKeyboard {
+export function buildKeyboard(
+  mint: string,
+  poolAddress?: string,
+  entrybotUsername?: string,
+): TelegramKeyboard {
   const row: InlineButton[] = [
     { text: "📋 Copy CA", copy_text: { text: mint } },
     { text: "GMGN", url: `https://gmgn.ai/sol/token/${mint}` },
@@ -93,7 +97,17 @@ export function buildKeyboard(mint: string, poolAddress?: string): TelegramKeybo
   if (poolAddress) {
     row.push({ text: "Meteora", url: `https://app.meteora.ag/dlmm/${poolAddress}` });
   }
-  return { inline_keyboard: [row] };
+  const rows: InlineButton[][] = [row];
+  const username = entrybotUsername?.trim().replace(/^@/, "");
+  if (username) {
+    rows.push([
+      {
+        text: "🎯 Entry spot:double",
+        url: `https://t.me/${username}?start=sd_${mint}`,
+      },
+    ]);
+  }
+  return { inline_keyboard: rows };
 }
 
 async function callTelegram(
@@ -175,16 +189,18 @@ async function broadcast(
 }
 
 export async function sendAlert(payload: AlertPayload): Promise<void> {
-  await broadcast(buildMessage(payload), buildKeyboard(payload.mint, payload.pool?.address), {
-    threadId: config.telegram.threads.runner,
-  });
+  await broadcast(
+    buildMessage(payload),
+    buildKeyboard(payload.mint, payload.pool?.address, config.telegram.entrybotUsername),
+    { threadId: config.telegram.threads.runner },
+  );
   log.info(`alert sent $${payload.symbol}`, { mint: payload.mint });
 }
 
 export async function sendClusterAlert(payload: ClusterAlertPayload): Promise<void> {
   await broadcast(
     buildClusterAlertMessage(payload),
-    buildClusterAlertKeyboard(payload.mint, payload.pool.address),
+    buildClusterAlertKeyboard(payload.mint, payload.pool.address, config.telegram.entrybotUsername),
     { threadId: config.telegram.threads.cluster },
   );
   log.info(`cluster alert sent $${payload.symbol ?? "?"}`, { mint: payload.mint });

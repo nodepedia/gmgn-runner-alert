@@ -30,6 +30,8 @@ TELEGRAM_THREAD_CLUSTER=0
 TELEGRAM_THREAD_WATCHLIST=0
 # true = watchlist dikirim senyap (disable_notification), default true
 WATCHLIST_SILENT=true
+# Username bot entry @meteoraentrybot untuk tombol deep-link Entry spot:double (opsional; kosong = nonaktif)
+ENTRYBOT_USERNAME=
 
 # --- Sumber trending ------------------------------------------------------
 # 1m | 5m | 1h | 6h | 24h
