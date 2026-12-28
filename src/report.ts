@@ -89,7 +89,7 @@ function tokenKeyboard(payloads: AlertPayload[]): { inline_keyboard: InlineButto
 export function buildWatchlist(payloads: AlertPayload[], dropped = 0): ReportPart {
   const sorted = sortWatchlist(payloads);
   const blocks = [
-    `👀 <b>Watchlist</b> · ${sorted.length} token · ${clock()} ${config.report.tzLabel}`,
+    `📋 <b>WATCHLIST</b> · ${clock()} ${config.report.tzLabel} (${sorted.length} token)`,
     "",
     ...sorted.map((payload, index) => renderLine(payload, index + 1)),
   ];

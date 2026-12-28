@@ -1,0 +1,438 @@
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildClusterAlertKeyboard, type ClusterAlertPayload } from "./cluster-alert-core.js";
+import type { AlertPayload } from "./telegram.js";
+
+// Isolate config tests from any real .env; set required env before importing config.
+process.env.DOTENV_CONFIG_PATH = join(tmpdir(), "gmgn-runner-alert-test-no-dotenv");
+process.env.DOTENV_CONFIG_QUIET = "true";
+process.env.GMGN_API_KEY = "test-gmgn-key";
+process.env.TELEGRAM_BOT_TOKEN = "123456:test-token";
+process.env.TELEGRAM_CHAT_ID = "1001";
+process.env.REPORT_TIMEZONE = "Asia/Jakarta";
+process.env.REPORT_TZ_LABEL = "WIB";
+delete process.env.TELEGRAM_THREAD_RUNNER;
+delete process.env.TELEGRAM_THREAD_CLUSTER;
+delete process.env.TELEGRAM_THREAD_WATCHLIST;
+delete process.env.WATCHLIST_SILENT;
+
+const { config, summarizeConfig } = await import("./config.js");
+const {
+  buildKeyboard,
+  buildMessage,
+  buildSendMessagePayload,
+  sendAlert,
+  sendClusterAlert,
+  sendTestMessage,
+  sendWatchlist,
+} = await import("./telegram.js");
+const { buildWatchlist } = await import("./report.js");
+const { FIELDS, applyStratText } = await import("./strat.js");
+
+const MINT = "MintAlpha1111111111111111111111111111111111";
+const POOL = {
+  address: "PoolHeld",
+  pair: "TAPP-SOL",
+  tvlUsd: 84_300,
+  binStep: 100,
+  baseFeePct: 1,
+  fee30mUsd: 438,
+  vol30mUsd: 50_000,
+  feeTvl30mPct: 0.52,
+  side: "x" as const,
+};
+
+const BASE_PAYLOAD: AlertPayload = {
+  mint: MINT,
+  symbol: "TAPP",
+  marketCap: 788_000,
+  ageSeconds: 50_000,
+  totalFeeSol: 100,
+  vol5mUsd: 32_500,
+  tvlUsd: 84_300,
+  poolCount: 2,
+  pool: POOL,
+  effectiveFeeTvl30mPct: 0.52,
+  discovery: { topHoldersPct: 42.3 } as unknown as NonNullable<AlertPayload["discovery"]>,
+  smartLp: {
+    groups: ["A", "B"],
+    abcGroupCount: 2,
+    totalWallets: 4,
+    inRangeWallets: 3,
+    oorOnlyWallets: 1,
+    totalBalSol: 12.3,
+    totalPnlSol: 0,
+  },
+  smartLpEnabled: true,
+  pullback24hPct: -12.3,
+  ath: { isNew: true, historyMarketCap: 900_000, previousMarketCap: 800_000 },
+  trendTag: "bullish",
+  crossSignal: "c5",
+};
+
+const CLUSTER_BASE: ClusterAlertPayload = {
+  mint: MINT,
+  symbol: "TAPP",
+  walletCount: 2,
+  totalWallets: 6,
+  durationMin: 11,
+  pool: POOL,
+  effectiveFeeTvl30mPct: 0.52,
+  marketCap: 788_000,
+  balancesSol: 2.1,
+  inRangeWallets: 2,
+  activeWallets: 2,
+  topHoldersPct: 22,
+};
+
+const TELEGRAM_BASELINE = {
+  token: config.telegram.token,
+  chatIds: [...config.telegram.chatIds],
+  threads: { ...config.telegram.threads },
+  watchlistSilent: config.telegram.watchlistSilent,
+};
+const STRAT_BASELINE = {
+  threads: { ...config.telegram.threads },
+  watchlistSilent: config.telegram.watchlistSilent,
+};
+
+const originalFetch = globalThis.fetch;
+let calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+let queuedResponses: Array<Response | (() => Response)> = [];
+
+function okResponse(): Response {
+  return new Response(JSON.stringify({ ok: true, result: {} }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function installFetchMock(): void {
+  calls = [];
+  queuedResponses = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    calls.push({ url: String(input), body });
+    const next = queuedResponses.shift();
+    if (!next) return okResponse();
+    return typeof next === "function" ? next() : next;
+  }) as typeof fetch;
+}
+
+function restoreTelegramConfig(): void {
+  config.telegram.token = TELEGRAM_BASELINE.token;
+  config.telegram.chatIds = [...TELEGRAM_BASELINE.chatIds];
+  config.telegram.threads = { ...TELEGRAM_BASELINE.threads };
+  config.telegram.watchlistSilent = TELEGRAM_BASELINE.watchlistSilent;
+}
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  restoreTelegramConfig();
+  config.telegram.threads = { ...STRAT_BASELINE.threads };
+  config.telegram.watchlistSilent = STRAT_BASELINE.watchlistSilent;
+});
+
+describe("Runner / Watchlist formatters", () => {
+  it("renders Runner header, pool, volume, warnings, +C5 badge, and SmartLP line", () => {
+    assert.equal(
+      buildMessage(BASE_PAYLOAD),
+      [
+        "🟢 <b>RUNNER</b> · <b>$TAPP</b> · MC <b>$788.0K</b> · 🟢 ST · 🔥<b>ATH</b>",
+        "Pool <b>100/1%</b> · TVL <b>$84.3K</b> · F30m <b>0.52%</b>",
+        "Vol 5m <b>$32.5K</b> · PB <b>-12.3%</b> · ⚠️ Top10 <b>42.3%</b> · ⚡<b>+C5</b>",
+        "🧠 SmartLP 2/3 (3/4 In · 12.3 SOL)",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps optional Runner fields hidden and Top10 warning strictly above 35%", () => {
+    const minimal: AlertPayload = {
+      mint: MINT,
+      symbol: "<TAPP>",
+      marketCap: 500_000,
+      ageSeconds: 1,
+      totalFeeSol: 0,
+      vol5mUsd: 100,
+      tvlUsd: 0,
+      poolCount: 0,
+      discovery: { topHoldersPct: 35 } as unknown as NonNullable<AlertPayload["discovery"]>,
+      smartLpEnabled: false,
+    };
+    const text = buildMessage(minimal);
+    assert.equal(
+      text,
+      [
+        "🟢 <b>RUNNER</b> · <b>$&lt;TAPP&gt;</b> · MC <b>$500.0K</b>",
+        "Vol 5m <b>$100</b>",
+      ].join("\n"),
+    );
+    assert.doesNotMatch(text, /Pool |PB |Top10|\+C5|ATH|🟢 ST|SmartLP/);
+
+    const above = buildMessage({
+      ...minimal,
+      discovery: { topHoldersPct: 35.1 } as unknown as NonNullable<AlertPayload["discovery"]>,
+    });
+    assert.match(above, /Vol 5m <b>\$100<\/b> · ⚠️ Top10 <b>35\.1%<\/b>/);
+
+    const withoutC5 = buildMessage({ ...BASE_PAYLOAD, crossSignal: undefined });
+    assert.doesNotMatch(withoutC5, /\+C5/);
+  });
+
+  it("renders Watchlist header with clock/tz/count and copy-CA keyboard", () => {
+    const part = buildWatchlist([BASE_PAYLOAD], 0);
+    const lines = part.text.split("\n");
+    assert.match(lines[0] ?? "", /^📋 <b>WATCHLIST<\/b> · \d{2}:\d{2} WIB \(1 token\)$/);
+    assert.equal(lines[1], "");
+    assert.match(lines[2] ?? "", /^1\. <b>\$TAPP<\/b>/);
+    assert.equal(part.keyboard.inline_keyboard[0]?.[0]?.copy_text?.text, MINT);
+    assert.equal(part.tokens, 1);
+
+    const dropped = buildWatchlist([BASE_PAYLOAD], 2);
+    assert.match(dropped.text, /\n<i>\+2 lainnya \(tercatat di log\)<\/i>$/);
+  });
+
+  it("keeps Runner/Cluster/Watchlist inline buttons read-only", () => {
+    const runnerKb = buildKeyboard(MINT, POOL.address);
+    const flat = runnerKb.inline_keyboard.flat();
+    assert.deepEqual(
+      flat.map((button) => button.text),
+      ["📋 Copy CA", "GMGN", "Meteora"],
+    );
+    assert.ok(flat.every((button) => !("callback_data" in button)));
+    assert.equal(buildKeyboard(MINT).inline_keyboard[0]?.length, 2);
+    assert.equal(buildClusterAlertKeyboard(MINT, POOL.address).inline_keyboard[0]?.length, 3);
+  });
+});
+
+describe("Telegram payload, routing, and fallback", () => {
+  it("includes message_thread_id only for positive integers and disable_notification only when silent === true", () => {
+    const exact = buildSendMessagePayload("1001", "hi", undefined, { threadId: 7, silent: true });
+    assert.equal(exact.message_thread_id, 7);
+    assert.equal(exact.disable_notification, true);
+    assert.equal(exact.chat_id, "1001");
+    assert.equal(exact.parse_mode, "HTML");
+
+    for (const threadId of [undefined, 0, -3, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const payload = buildSendMessagePayload("1001", "hi", undefined, { threadId });
+      assert.equal("message_thread_id" in payload, false, `threadId=${String(threadId)}`);
+    }
+    for (const silent of [undefined, false, 1 as unknown as boolean]) {
+      const payload = buildSendMessagePayload("1001", "hi", undefined, { silent });
+      assert.equal("disable_notification" in payload, false, `silent=${String(silent)}`);
+    }
+  });
+
+  it("routes Runner, Cluster #5, and Watchlist to configured threads; Watchlist honors silent", async () => {
+    installFetchMock();
+    config.telegram.token = "test-token";
+    config.telegram.chatIds = ["1001"];
+    config.telegram.threads = { runner: 11, cluster: 22, watchlist: 33 };
+    config.telegram.watchlistSilent = true;
+
+    await sendAlert(BASE_PAYLOAD);
+    await sendClusterAlert(CLUSTER_BASE);
+    await sendWatchlist([BASE_PAYLOAD]);
+
+    assert.equal(calls.length, 3);
+    assert.deepEqual(
+      calls.map((call) => call.body.message_thread_id),
+      [11, 22, 33],
+    );
+    assert.equal("disable_notification" in calls[0]!.body, false);
+    assert.equal("disable_notification" in calls[1]!.body, false);
+    assert.equal(calls[2]!.body.disable_notification, true);
+    assert.ok(calls.every((call) => call.url.endsWith("/sendMessage")));
+    assert.match(String(calls[0]!.body.text), /^🟢 <b>RUNNER<\/b>/);
+    assert.match(String(calls[1]!.body.text), /^🟣 <b>CLUSTER #5<\/b>/);
+    assert.match(String(calls[2]!.body.text), /^📋 <b>WATCHLIST<\/b>/);
+    assert.equal((calls[2]!.body.reply_markup as { inline_keyboard: unknown[][] }).inline_keyboard.length, 1);
+
+    calls = [];
+    config.telegram.watchlistSilent = false;
+    await sendWatchlist([BASE_PAYLOAD]);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.body.message_thread_id, 33);
+    assert.equal("disable_notification" in calls[0]!.body, false);
+  });
+
+  it("copy_text fallback retry preserves message_thread_id and disable_notification", async () => {
+    installFetchMock();
+    config.telegram.token = "test-token";
+    config.telegram.chatIds = ["1001"];
+    config.telegram.threads = { runner: undefined, cluster: undefined, watchlist: 44 };
+    config.telegram.watchlistSilent = true;
+    queuedResponses = [
+      new Response("Bad Request: copy_text is not supported by this Bot API", { status: 400 }),
+      okResponse(),
+    ];
+
+    await sendWatchlist([BASE_PAYLOAD]);
+
+    assert.equal(calls.length, 2);
+    for (const call of calls) {
+      assert.equal(call.body.message_thread_id, 44);
+      assert.equal(call.body.disable_notification, true);
+    }
+    const firstKeyboard = (calls[0]!.body.reply_markup as {
+      inline_keyboard: Array<Array<Record<string, unknown>>>;
+    }).inline_keyboard.flat();
+    const retryKeyboard = (calls[1]!.body.reply_markup as {
+      inline_keyboard: Array<Array<Record<string, unknown>>>;
+    }).inline_keyboard.flat();
+    assert.ok(firstKeyboard.some((button) => "copy_text" in button));
+    assert.ok(retryKeyboard.every((button) => !("copy_text" in button)));
+  });
+
+  it("Cluster fallback preserves the URL buttons and its thread id", async () => {
+    installFetchMock();
+    config.telegram.token = "test-token";
+    config.telegram.chatIds = ["1001"];
+    config.telegram.threads = { runner: undefined, cluster: 22, watchlist: undefined };
+    queuedResponses = [
+      new Response("Bad Request: reply_markup copy_text invalid", { status: 400 }),
+      okResponse(),
+    ];
+
+    await sendClusterAlert(CLUSTER_BASE);
+
+    assert.equal(calls.length, 2);
+    for (const call of calls) assert.equal(call.body.message_thread_id, 22);
+    const retryKeyboard = (calls[1]!.body.reply_markup as {
+      inline_keyboard: Array<Array<Record<string, unknown>>>;
+    }).inline_keyboard.flat();
+    assert.deepEqual(
+      retryKeyboard.map((button) => button.text),
+      ["GMGN", "Meteora"],
+    );
+    assert.ok(retryKeyboard.every((button) => "url" in button && !("copy_text" in button)));
+  });
+
+  it("sendTestMessage sends one concise message per configured topic, Watchlist silent", async () => {
+    installFetchMock();
+    config.telegram.token = "test-token";
+    config.telegram.chatIds = ["1001"];
+    config.telegram.threads = { runner: 11, cluster: 22, watchlist: 33 };
+
+    await sendTestMessage();
+    assert.equal(calls.length, 3);
+    assert.deepEqual(
+      calls.map((call) => call.body.message_thread_id),
+      [11, 22, 33],
+    );
+    assert.deepEqual(
+      calls.map((call) => call.body.disable_notification === true),
+      [false, false, true],
+    );
+    assert.match(String(calls[0]!.body.text), /Topik: <b>Runner<\/b>/);
+    assert.match(String(calls[1]!.body.text), /Topik: <b>Cluster #5<\/b>/);
+    assert.match(String(calls[2]!.body.text), /Topik: <b>Watchlist<\/b>/);
+    assert.ok(calls.every((call) => /gmgn-runner-alert aktif/.test(String(call.body.text))));
+  });
+
+  it("sendTestMessage only sends to configured topics, and uses main chat when none configured", async () => {
+    installFetchMock();
+    config.telegram.token = "test-token";
+    config.telegram.chatIds = ["1001"];
+
+    config.telegram.threads = { runner: undefined, cluster: 22, watchlist: undefined };
+    await sendTestMessage();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.body.message_thread_id, 22);
+    assert.equal("disable_notification" in calls[0]!.body, false);
+
+    calls = [];
+    config.telegram.threads = { runner: undefined, cluster: undefined, watchlist: undefined };
+    await sendTestMessage();
+    assert.equal(calls.length, 1);
+    assert.equal("message_thread_id" in calls[0]!.body, false);
+    assert.equal("disable_notification" in calls[0]!.body, false);
+    assert.match(String(calls[0]!.body.text), /Filter: age ≥/);
+  });
+});
+
+describe("Telegram config and strat.conf parsing", () => {
+  it("has defaults undefined threads and watchlistSilent=true, and exposes them in summarizeConfig", () => {
+    assert.equal(config.telegram.threads.runner, undefined);
+    assert.equal(config.telegram.threads.cluster, undefined);
+    assert.equal(config.telegram.threads.watchlist, undefined);
+    assert.equal(config.telegram.watchlistSilent, true);
+    const summary = summarizeConfig();
+    assert.equal(summary.telegramThreadRunner, null);
+    assert.equal(summary.telegramThreadCluster, null);
+    assert.equal(summary.telegramThreadWatchlist, null);
+    assert.equal(summary.watchlistSilent, true);
+    assert.equal(summary.telegram, "configured");
+    assert.equal("token" in summary, false);
+  });
+
+  it("exposes the new telegram fields in FIELDS and parses values from strat.conf", () => {
+    config.telegram.threads = { runner: undefined, cluster: undefined, watchlist: undefined };
+    config.telegram.watchlistSilent = true;
+    const telegramKeys = FIELDS.filter((field) => field.group === "telegram").map((field) => field.key);
+    for (const key of [
+      "TELEGRAM_THREAD_RUNNER",
+      "TELEGRAM_THREAD_CLUSTER",
+      "TELEGRAM_THREAD_WATCHLIST",
+      "WATCHLIST_SILENT",
+    ]) {
+      assert.ok(telegramKeys.includes(key), `missing ${key}`);
+    }
+
+    const result = applyStratText(
+      [
+        "TELEGRAM_THREAD_RUNNER=123",
+        "TELEGRAM_THREAD_CLUSTER=0",
+        "TELEGRAM_THREAD_WATCHLIST=",
+        "WATCHLIST_SILENT=false",
+      ].join("\n"),
+    );
+    assert.deepEqual(result.errors, []);
+    assert.equal(config.telegram.threads.runner, 123);
+    assert.equal(config.telegram.threads.cluster, undefined);
+    assert.equal(config.telegram.threads.watchlist, undefined);
+    assert.equal(config.telegram.watchlistSilent, false);
+    assert.ok(result.changes.some((change) => change.key === "TELEGRAM_THREAD_RUNNER" && change.to === 123));
+    assert.ok(result.changes.some((change) => change.key === "WATCHLIST_SILENT" && change.to === false));
+  });
+
+  it("clears thread ids with 0/empty and rejects negative, fractional, or non-boolean values", () => {
+    config.telegram.threads = { runner: 123, cluster: 22, watchlist: 33 };
+    config.telegram.watchlistSilent = false;
+    const cleared = applyStratText(
+      [
+        "TELEGRAM_THREAD_RUNNER=0",
+        "TELEGRAM_THREAD_CLUSTER=",
+        "TELEGRAM_THREAD_WATCHLIST=456",
+        "WATCHLIST_SILENT=true",
+      ].join("\n"),
+    );
+    assert.deepEqual(cleared.errors, []);
+    assert.equal(config.telegram.threads.runner, undefined);
+    assert.equal(config.telegram.threads.cluster, undefined);
+    assert.equal(config.telegram.threads.watchlist, 456);
+    assert.equal(config.telegram.watchlistSilent, true);
+
+    const bad = applyStratText(
+      [
+        "TELEGRAM_THREAD_RUNNER=-5",
+        "TELEGRAM_THREAD_CLUSTER=1.5",
+        "TELEGRAM_THREAD_WATCHLIST=abc",
+        "WATCHLIST_SILENT=maybe",
+      ].join("\n"),
+    );
+    assert.equal(bad.errors.length, 4);
+    assert.equal(config.telegram.threads.runner, undefined);
+    assert.equal(config.telegram.threads.cluster, undefined);
+    assert.equal(config.telegram.threads.watchlist, 456);
+    assert.equal(config.telegram.watchlistSilent, true);
+
+    const runnerField = FIELDS.find((field) => field.key === "TELEGRAM_THREAD_RUNNER");
+    assert.equal(runnerField?.parse(""), undefined);
+    assert.equal(runnerField?.parse("0"), undefined);
+    assert.equal(runnerField?.parse("789"), 789);
+    assert.throws(() => runnerField?.parse("-1"), /positive whole number/);
+  });
+});

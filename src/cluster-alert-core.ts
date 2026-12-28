@@ -1,6 +1,7 @@
 import { formatBaseFee, formatFeeRatioPct, formatPct, formatSol, formatUsd, escapeHtml } from "./format.js";
 import type { DlmmPoolRef } from "./meteora-filter.js";
 import { extractTokenSolBaseMint } from "./smartlp.js";
+import type { CrossSignal } from "./cross-signal.js";
 
 export const CLUSTER_ALERT_TOP10_WARN_PCT = 35;
 export const CLUSTER_ALERT_LOW_MC_USD = 750_000;
@@ -326,6 +327,8 @@ export interface ClusterAlertPayload {
   inRangeWallets: number;
   activeWallets: number;
   topHoldersPct?: number;
+  /** Gabungan cross-signal: "runner" = token tercatat Runner dalam 4 jam. */
+  crossSignal?: CrossSignal;
 }
 
 export interface ClusterInlineButton {
@@ -352,9 +355,9 @@ export function buildClusterAlertMessage(payload: ClusterAlertPayload): string {
   const feeRatio = payload.effectiveFeeTvl30mPct ?? payload.pool.feeTvl30mPct;
   const mcap = formatClusterMarketCap(payload.marketCap);
   const lines = [
-    `🧠 <b>C5 OPEN</b> · <b>$${symbol}</b> · ${payload.walletCount}/${payload.totalWallets}w (${payload.durationMin}m)`,
+    `🟣 <b>CLUSTER #5</b> · <b>$${symbol}</b> · ${payload.walletCount}/${payload.totalWallets}w (${payload.durationMin}m)${payload.crossSignal === "runner" ? " · ⚡<b>+RUNNER</b>" : ""}`,
+    `Bal <b>${formatSol(payload.balancesSol)}</b> · In <b>${payload.inRangeWallets}/${payload.activeWallets}</b> · MC <b>${mcap.text}</b>`,
     `Pool <b>${payload.pool.binStep}/${formatBaseFee(payload.pool.baseFeePct)}%</b> · TVL <b>${formatUsd(payload.pool.tvlUsd)}</b> · F30m <b>${formatFeeRatioPct(feeRatio)}</b>`,
-    `MC <b>${mcap.text}</b> · Bal <b>${formatSol(payload.balancesSol)}</b> · In <b>${payload.inRangeWallets}/${payload.activeWallets}</b>`,
   ];
 
   const warnings: string[] = [];

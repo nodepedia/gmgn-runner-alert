@@ -9,6 +9,7 @@ import {
   buildClusterAlertMessage,
   type ClusterAlertPayload,
 } from "./cluster-alert-core.js";
+import type { CrossSignal } from "./cross-signal.js";
 
 export interface AlertPayload {
   mint: string;
@@ -33,13 +34,24 @@ export interface AlertPayload {
   };
   /** Set by the runner Supertrend gate when the last closed candle is bullish. */
   trendTag?: string;
+  /** Gabungan cross-signal: "c5" = Runner juga pernah di Cluster #5 dalam 4 jam. */
+  crossSignal?: CrossSignal;
 }
 
-type Keyboard = { inline_keyboard: InlineButton[][] };
+export interface SendOptions {
+  threadId?: number;
+  silent?: boolean;
+}
+
+export type TelegramKeyboard = { inline_keyboard: InlineButton[][] };
 
 export function buildMessage(payload: AlertPayload): string {
   const symbol = escapeHtml(payload.symbol || "?");
-  const header = [`🚀 <b>$${symbol}</b>`, `MC <b>${formatUsd(payload.marketCap)}</b>`];
+  const header = [
+    "🟢 <b>RUNNER</b>",
+    `<b>$${symbol}</b>`,
+    `MC <b>${formatUsd(payload.marketCap)}</b>`,
+  ];
   if (payload.trendTag) header.push("🟢 ST");
   if (payload.ath) header.push("🔥<b>ATH</b>");
 
@@ -63,6 +75,7 @@ export function buildMessage(payload: AlertPayload): string {
   if (payload.discovery?.topHoldersPct !== undefined && payload.discovery.topHoldersPct > 35) {
     volParts.push(`⚠️ Top10 <b>${formatPct(payload.discovery.topHoldersPct, 1)}</b>`);
   }
+  if (payload.crossSignal === "c5") volParts.push("⚡<b>+C5</b>");
   lines.push(volParts.join(" · "));
 
   if (payload.smartLpEnabled) {
@@ -72,7 +85,7 @@ export function buildMessage(payload: AlertPayload): string {
   return lines.join("\n");
 }
 
-export function buildKeyboard(mint: string, poolAddress?: string): Keyboard {
+export function buildKeyboard(mint: string, poolAddress?: string): TelegramKeyboard {
   const row: InlineButton[] = [
     { text: "📋 Copy CA", copy_text: { text: mint } },
     { text: "GMGN", url: `https://gmgn.ai/sol/token/${mint}` },
@@ -95,23 +108,43 @@ async function callTelegram(
   });
 }
 
-async function send(chatId: string, text: string, keyboard?: Keyboard): Promise<void> {
+export function buildSendMessagePayload(
+  chatId: string,
+  text: string,
+  keyboard?: TelegramKeyboard,
+  options: SendOptions = {},
+): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     chat_id: chatId,
     text,
     parse_mode: "HTML",
     disable_web_page_preview: true,
   };
+  if (Number.isInteger(options.threadId) && (options.threadId as number) > 0) {
+    payload.message_thread_id = options.threadId;
+  }
+  if (options.silent === true) payload.disable_notification = true;
   if (keyboard) payload.reply_markup = keyboard;
+  return payload;
+}
+
+async function send(
+  chatId: string,
+  text: string,
+  keyboard?: TelegramKeyboard,
+  options: SendOptions = {},
+): Promise<void> {
+  const payload = buildSendMessagePayload(chatId, text, keyboard, options);
 
   let response = await callTelegram("sendMessage", payload);
 
-  // Older Bot API versions reject copy_text buttons. Retry without them.
+  // Older Bot API versions reject copy_text buttons. Retry without them,
+  // keeping message_thread_id and disable_notification from the original payload.
   if (!response.ok && keyboard) {
     const errorText = await response.text();
     if (errorText.includes("copy_text") || errorText.includes("reply_markup")) {
       log.warn("copy_text button rejected, retrying without it", errorText.slice(0, 200));
-      const fallback: Keyboard = {
+      const fallback: TelegramKeyboard = {
         inline_keyboard: keyboard.inline_keyboard.map((row) =>
           row.filter((button) => !button.copy_text),
         ),
@@ -128,17 +161,23 @@ async function send(chatId: string, text: string, keyboard?: Keyboard): Promise<
   }
 }
 
-async function broadcast(text: string, keyboard?: Keyboard): Promise<void> {
+async function broadcast(
+  text: string,
+  keyboard?: TelegramKeyboard,
+  options: SendOptions = {},
+): Promise<void> {
   if (!config.telegram.token || config.telegram.chatIds.length === 0) {
     throw new Error("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID is not configured");
   }
   for (const chatId of config.telegram.chatIds) {
-    await send(chatId, text, keyboard);
+    await send(chatId, text, keyboard, options);
   }
 }
 
 export async function sendAlert(payload: AlertPayload): Promise<void> {
-  await broadcast(buildMessage(payload), buildKeyboard(payload.mint, payload.pool?.address));
+  await broadcast(buildMessage(payload), buildKeyboard(payload.mint, payload.pool?.address), {
+    threadId: config.telegram.threads.runner,
+  });
   log.info(`alert sent $${payload.symbol}`, { mint: payload.mint });
 }
 
@@ -146,6 +185,7 @@ export async function sendClusterAlert(payload: ClusterAlertPayload): Promise<vo
   await broadcast(
     buildClusterAlertMessage(payload),
     buildClusterAlertKeyboard(payload.mint, payload.pool.address),
+    { threadId: config.telegram.threads.cluster },
   );
   log.info(`cluster alert sent $${payload.symbol ?? "?"}`, { mint: payload.mint });
 }
@@ -156,7 +196,10 @@ export async function sendClusterAlert(payload: ClusterAlertPayload): Promise<vo
  */
 export async function sendWatchlist(payloads: AlertPayload[], dropped = 0): Promise<void> {
   const part = buildWatchlist(payloads, dropped);
-  await broadcast(part.text, part.keyboard);
+  await broadcast(part.text, part.keyboard, {
+    threadId: config.telegram.threads.watchlist,
+    silent: config.telegram.watchlistSilent,
+  });
   log.info("watchlist sent", { tokens: part.tokens, dropped });
 }
 
@@ -178,6 +221,29 @@ export async function sendTestMessage(): Promise<void> {
     "",
     "Bot siap memantau.",
   ].join("\n");
+
+  const targets = [
+    { label: "Runner", threadId: config.telegram.threads.runner, silent: false },
+    { label: "Cluster #5", threadId: config.telegram.threads.cluster, silent: false },
+    { label: "Watchlist", threadId: config.telegram.threads.watchlist, silent: true },
+  ].filter(
+    (target): target is { label: string; threadId: number; silent: boolean } =>
+      Number.isInteger(target.threadId) && (target.threadId as number) > 0,
+  );
+
+  if (targets.length > 0) {
+    for (const target of targets) {
+      const topicText = [
+        "✅ <b>gmgn-runner-alert aktif</b> (read-only watcher)",
+        `Topik: <b>${target.label}</b>`,
+        `Runner cooldown ${config.scan.cooldownMinutes}m · Watchlist tiap ${config.report.windowMinutes}m · poll ${config.scan.pollMs / 1000}s`,
+        "Bot siap memantau.",
+      ].join("\n");
+      await broadcast(topicText, undefined, { threadId: target.threadId, silent: target.silent });
+    }
+    log.info("test messages sent", { topics: targets.map((target) => target.label) });
+    return;
+  }
 
   await broadcast(text);
   log.info("test message sent");

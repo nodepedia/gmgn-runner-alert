@@ -6,7 +6,7 @@ import { log } from "./logger.js";
 import { meteoraTimeframe } from "./ohlcv.js";
 import { SUPERTREND_TIMEFRAMES } from "./supertrend.js";
 
-type Value = string | number | boolean | string[];
+type Value = string | number | boolean | string[] | undefined;
 
 export interface FieldSpec {
   key: string;
@@ -88,6 +88,31 @@ function boolField(
       if (["1", "true", "yes", "on"].includes(value)) return true;
       if (["0", "false", "no", "off"].includes(value)) return false;
       throw new Error(`"${raw}" is not a boolean (use true/false)`);
+    },
+  };
+}
+
+function optionalThreadField(
+  key: string,
+  group: FieldSpec["group"],
+  label: string,
+  read: () => number | undefined,
+  write: (value: number | undefined) => void,
+): FieldSpec {
+  return {
+    key,
+    group,
+    label,
+    read,
+    write: (value) => write(value as number | undefined),
+    parse: (raw) => {
+      const value = raw.trim();
+      if (value === "") return undefined;
+      const parsed = Number(value);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        throw new Error(`"${raw}" must be a positive whole number or 0`);
+      }
+      return parsed > 0 ? parsed : undefined;
     },
   };
 }
@@ -229,6 +254,42 @@ export const FIELDS: FieldSpec[] = [
       config.telegram.chatIds = value;
     },
     { secret: true, pattern: /^-?\d+$/ },
+  ),
+  optionalThreadField(
+    "TELEGRAM_THREAD_RUNNER",
+    "telegram",
+    "Forum topic id Runner (0/kosong=chat utama)",
+    () => config.telegram.threads.runner,
+    (value) => {
+      config.telegram.threads.runner = value;
+    },
+  ),
+  optionalThreadField(
+    "TELEGRAM_THREAD_CLUSTER",
+    "telegram",
+    "Forum topic id Cluster #5 (0/kosong=chat utama)",
+    () => config.telegram.threads.cluster,
+    (value) => {
+      config.telegram.threads.cluster = value;
+    },
+  ),
+  optionalThreadField(
+    "TELEGRAM_THREAD_WATCHLIST",
+    "telegram",
+    "Forum topic id Watchlist (0/kosong=chat utama)",
+    () => config.telegram.threads.watchlist,
+    (value) => {
+      config.telegram.threads.watchlist = value;
+    },
+  ),
+  boolField(
+    "WATCHLIST_SILENT",
+    "telegram",
+    "send watchlist without notification sound",
+    () => config.telegram.watchlistSilent,
+    (value) => {
+      config.telegram.watchlistSilent = value;
+    },
   ),
 
   // --- Trending source -----------------------------------------------------
@@ -727,6 +788,7 @@ function equal(a: Value, b: Value): boolean {
 
 function formatValue(field: FieldSpec, value: Value): string {
   if (field.secret) return "***";
+  if (value === undefined) return "";
   if (Array.isArray(value)) return value.join(",");
   return String(value);
 }

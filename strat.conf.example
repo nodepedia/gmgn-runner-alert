@@ -24,6 +24,12 @@ GMGN_RANK_SETTLE_MS=800
 # --- Telegram -------------------------------------------------------------
 # TELEGRAM_BOT_TOKEN=      # biarkan di .env
 # TELEGRAM_CHAT_ID=        # biarkan di .env
+# Forum Topics (opsional; 0/kosong = kirim ke chat utama tanpa message_thread_id)
+TELEGRAM_THREAD_RUNNER=0
+TELEGRAM_THREAD_CLUSTER=0
+TELEGRAM_THREAD_WATCHLIST=0
+# true = watchlist dikirim senyap (disable_notification), default true
+WATCHLIST_SILENT=true
 
 # --- Sumber trending ------------------------------------------------------
 # 1m | 5m | 1h | 6h | 24h

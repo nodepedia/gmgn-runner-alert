@@ -21,6 +21,17 @@ function bool(key: string, fallback = false): boolean {
   return ["1", "true", "yes", "on"].includes(raw.trim().toLowerCase());
 }
 
+/** Optional Telegram Forum topic id: empty or 0 = undefined, positive integer only. */
+function optionalPositiveInt(key: string): number | undefined {
+  const raw = process.env[key];
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    throw new Error(`Invalid ${key}: ${raw} (positive whole number or 0)`);
+  }
+  return parsed > 0 ? parsed : undefined;
+}
+
 function intInRange(key: string, fallback: number, min: number, max: number): number {
   const value = num(key, fallback);
   if (!Number.isInteger(value) || value < min || value > max) {
@@ -97,6 +108,13 @@ export const config = {
   telegram: {
     token: process.env.TELEGRAM_BOT_TOKEN?.trim() ?? "",
     chatIds,
+    /** Optional Forum topic ids; undefined = kirim ke chat utama tanpa message_thread_id. */
+    threads: {
+      runner: optionalPositiveInt("TELEGRAM_THREAD_RUNNER"),
+      cluster: optionalPositiveInt("TELEGRAM_THREAD_CLUSTER"),
+      watchlist: optionalPositiveInt("TELEGRAM_THREAD_WATCHLIST"),
+    },
+    watchlistSilent: bool("WATCHLIST_SILENT", true),
   },
   scan: {
     interval: process.env.TRENDING_INTERVAL ?? "5m",
@@ -197,6 +215,10 @@ export function summarizeConfig() {
     gmgnRankSettleMs: config.gmgn.rankSettleMs,
     telegram: config.telegram.token ? "configured" : "MISSING",
     chatIds: config.telegram.chatIds.length > 0 ? config.telegram.chatIds : "MISSING",
+    telegramThreadRunner: config.telegram.threads.runner ?? null,
+    telegramThreadCluster: config.telegram.threads.cluster ?? null,
+    telegramThreadWatchlist: config.telegram.threads.watchlist ?? null,
+    watchlistSilent: config.telegram.watchlistSilent,
     interval: config.scan.interval,
     limit: config.scan.limit,
     minAgeHours: config.scan.minAgeHours,

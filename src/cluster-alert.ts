@@ -1,6 +1,7 @@
 import { config } from "./config.js";
 import { log } from "./logger.js";
-import { getClusterAlertLastAt, setClusterAlertLastAt } from "./db.js";
+import { getClusterAlertLastAt, getState, setClusterAlertLastAt } from "./db.js";
+import { recentRunnerCrossSignal } from "./cross-signal.js";
 import { getMeteoraDiscovery30m, getMeteoraSolPools } from "./meteora.js";
 import {
   SMART_LP_WATCHLIST,
@@ -137,6 +138,7 @@ async function publishTrigger(trigger: ClusterAlertTrigger): Promise<void> {
   }
 
   const symbol = discovery?.symbol || summary.symbol || "?";
+  const crossSignal = recentRunnerCrossSignal(getState(trigger.mint), Date.now());
   const payload: ClusterAlertPayload = {
     mint: trigger.mint,
     symbol,
@@ -153,6 +155,7 @@ async function publishTrigger(trigger: ClusterAlertTrigger): Promise<void> {
     inRangeWallets: summary.inRangeWallets,
     activeWallets: summary.activeWallets,
     topHoldersPct: discovery?.topHoldersPct,
+    crossSignal,
   };
 
   if (config.dryRun) {

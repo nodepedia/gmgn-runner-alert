@@ -15,7 +15,15 @@ import {
   getMeteoraPullback24h,
   type DlmmPoolRef,
 } from "./meteora.js";
-import { canAlert, getState, pruneCache, recordAlert, recordWarmup } from "./db.js";
+import {
+  canAlert,
+  getClusterAlertLastAt,
+  getState,
+  pruneCache,
+  recordAlert,
+  recordWarmup,
+} from "./db.js";
+import { recentClusterCrossSignal } from "./cross-signal.js";
 import { initStrat, printEffectiveConfig, reloadStratIfChanged } from "./strat.js";
 import { buildWatchlist, sortWatchlist } from "./report.js";
 import { ensureSmartLpReady, getSmartLpConfluence } from "./smartlp.js";
@@ -283,6 +291,7 @@ async function evaluate(
           previousMarketCap: previousAth,
         }
       : undefined,
+    crossSignal: recentClusterCrossSignal(getClusterAlertLastAt(mint), Date.now()),
   };
 
   return {

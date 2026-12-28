@@ -418,12 +418,20 @@ describe("Cluster #5 Telegram formatter", () => {
     assert.equal(
       text,
       [
-        "🧠 <b>C5 OPEN</b> · <b>$TAPP</b> · 2/6w (11m)",
+        "🟣 <b>CLUSTER #5</b> · <b>$TAPP</b> · 2/6w (11m)",
+        "Bal <b>2.1 SOL</b> · In <b>2/2</b> · MC <b>$788K</b>",
         "Pool <b>100/1%</b> · TVL <b>$84.3K</b> · F30m <b>0.52%</b>",
-        "MC <b>$788K</b> · Bal <b>2.1 SOL</b> · In <b>2/2</b>",
       ].join("\n"),
     );
     assert.doesNotMatch(text, /Low MC|Top10/);
+  });
+
+  it("adds the +RUNNER badge only for crossSignal === 'runner'", () => {
+    const withRunner = buildClusterAlertMessage({ ...base, crossSignal: "runner" });
+    assert.match(withRunner, /^🟣 <b>CLUSTER #5<\/b> · <b>\$TAPP<\/b> · 2\/6w \(11m\) · ⚡<b>\+RUNNER<\/b>\n/);
+    const withoutRunner = buildClusterAlertMessage({ ...base, crossSignal: "c5" });
+    assert.doesNotMatch(withoutRunner, /\+RUNNER/);
+    assert.equal(withoutRunner.split("\n")[0], "🟣 <b>CLUSTER #5</b> · <b>$TAPP</b> · 2/6w (11m)");
   });
 
   it("shows Top10 warning only above 35%", () => {
