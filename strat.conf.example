@@ -88,6 +88,10 @@ CLUSTER_ALERT_COOLDOWN_MIN=240
 CLUSTER_ALERT_MAX_TOP10_PCT=45
 # Polling khusus 6 wallet C5 (ms, bulat 30000..600000; default 90000 = 90 dtk).
 CLUSTER_ALERT_REFRESH_MS=90000
+# Alert C5 CLOSE saat semua wallet C5 keluar (ringkasan PnL SOL, reply pesan OPEN).
+CLUSTER_CLOSE_ALERT_ENABLED=true
+# Jeda konfirmasi 0 wallet aktif sebelum close (menit, bulat 1..60; default 3).
+CLUSTER_CLOSE_CONFIRM_MIN=3
 
 # --- Siklus ---------------------------------------------------------------
 # Jeda antar siklus setelah siklus sebelumnya selesai.

@@ -182,6 +182,9 @@ export const config = {
     cooldownMin: intInRange("CLUSTER_ALERT_COOLDOWN_MIN", 240, 5, 10_080),
     maxTop10Pct: floatInRange("CLUSTER_ALERT_MAX_TOP10_PCT", 45, 1, 100),
     refreshMs: intInRange("CLUSTER_ALERT_REFRESH_MS", 90_000, 30_000, 600_000),
+    /** Cluster #5 close alert (ringkasan PnL SOL saat semua wallet C5 keluar). */
+    closeEnabled: bool("CLUSTER_CLOSE_ALERT_ENABLED", true),
+    closeConfirmMin: intInRange("CLUSTER_CLOSE_CONFIRM_MIN", 3, 1, 60),
   },
   report: {
     /** digest = one message per cycle, individual = one message per token. */
@@ -259,6 +262,8 @@ export function summarizeConfig() {
     clusterAlertCooldownMin: config.clusterAlert.cooldownMin,
     clusterAlertMaxTop10Pct: config.clusterAlert.maxTop10Pct,
     clusterAlertRefreshMs: config.clusterAlert.refreshMs,
+    clusterCloseAlertEnabled: config.clusterAlert.closeEnabled,
+    clusterCloseConfirmMin: config.clusterAlert.closeConfirmMin,
     cooldownMinutes: config.scan.cooldownMinutes,
     athTolerance: config.scan.athTolerance,
     infoCacheMs: config.scan.infoCacheMs,

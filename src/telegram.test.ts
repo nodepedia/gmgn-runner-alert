@@ -3,6 +3,7 @@ import { afterEach, describe, it } from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildClusterAlertKeyboard, type ClusterAlertPayload } from "./cluster-alert-core.js";
+import type { ClusterClosePayload } from "./cluster-close-core.js";
 import type { AlertPayload } from "./telegram.js";
 
 // Isolate config tests from any real .env; set required env before importing config.
@@ -26,6 +27,7 @@ const {
   buildSendMessagePayload,
   sendAlert,
   sendClusterAlert,
+  sendClusterCloseAlert,
   sendTestMessage,
   sendWatchlist,
 } = await import("./telegram.js");
@@ -99,17 +101,22 @@ const STRAT_BASELINE = {
   threads: { ...config.telegram.threads },
   watchlistSilent: config.telegram.watchlistSilent,
   entrybotUsername: config.telegram.entrybotUsername,
+  clusterCloseEnabled: config.clusterAlert.closeEnabled,
+  clusterCloseConfirmMin: config.clusterAlert.closeConfirmMin,
 };
 
 const originalFetch = globalThis.fetch;
 let calls: Array<{ url: string; body: Record<string, unknown> }> = [];
 let queuedResponses: Array<Response | (() => Response)> = [];
 
-function okResponse(): Response {
-  return new Response(JSON.stringify({ ok: true, result: {} }), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
+function okResponse(messageId?: number): Response {
+  return new Response(
+    JSON.stringify({ ok: true, result: messageId === undefined ? {} : { message_id: messageId } }),
+    {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    },
+  );
 }
 
 function installFetchMock(): void {
@@ -138,6 +145,8 @@ afterEach(() => {
   config.telegram.threads = { ...STRAT_BASELINE.threads };
   config.telegram.watchlistSilent = STRAT_BASELINE.watchlistSilent;
   config.telegram.entrybotUsername = STRAT_BASELINE.entrybotUsername;
+  config.clusterAlert.closeEnabled = STRAT_BASELINE.clusterCloseEnabled;
+  config.clusterAlert.closeConfirmMin = STRAT_BASELINE.clusterCloseConfirmMin;
 });
 
 describe("Runner / Watchlist formatters", () => {
@@ -244,10 +253,18 @@ describe("Runner / Watchlist formatters", () => {
 });
 
 describe("Telegram payload, routing, and fallback", () => {
-  it("includes message_thread_id only for positive integers and disable_notification only when silent === true", () => {
-    const exact = buildSendMessagePayload("1001", "hi", undefined, { threadId: 7, silent: true });
+  it("includes message_thread_id/silent/reply_parameters only with valid positive integers or silent === true", () => {
+    const exact = buildSendMessagePayload("1001", "hi", undefined, {
+      threadId: 7,
+      silent: true,
+      replyToMessageId: 55,
+    });
     assert.equal(exact.message_thread_id, 7);
     assert.equal(exact.disable_notification, true);
+    assert.deepEqual(exact.reply_parameters, {
+      message_id: 55,
+      allow_sending_without_reply: true,
+    });
     assert.equal(exact.chat_id, "1001");
     assert.equal(exact.parse_mode, "HTML");
 
@@ -258,6 +275,10 @@ describe("Telegram payload, routing, and fallback", () => {
     for (const silent of [undefined, false, 1 as unknown as boolean]) {
       const payload = buildSendMessagePayload("1001", "hi", undefined, { silent });
       assert.equal("disable_notification" in payload, false, `silent=${String(silent)}`);
+    }
+    for (const replyToMessageId of [undefined, 0, -2, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const payload = buildSendMessagePayload("1001", "hi", undefined, { replyToMessageId });
+      assert.equal("reply_parameters" in payload, false, `reply=${String(replyToMessageId)}`);
     }
   });
 
@@ -397,6 +418,101 @@ describe("Telegram payload, routing, and fallback", () => {
     assert.ok(retryRows.flat().every((button) => "url" in button && !("copy_text" in button)));
   });
 
+  it("returns message_id from the first chat for Cluster OPEN and sends close reply without Entry button", async () => {
+    installFetchMock();
+    config.telegram.token = "test-token";
+    config.telegram.chatIds = ["1001", "1002"];
+    config.telegram.threads = { runner: undefined, cluster: 22, watchlist: undefined };
+    config.telegram.entrybotUsername = "meteoraentrybot";
+    queuedResponses = [okResponse(501), okResponse(502)];
+
+    const openId = await sendClusterAlert(CLUSTER_BASE);
+    assert.equal(openId, 501);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(
+      calls.map((call) => call.body.chat_id),
+      ["1001", "1002"],
+    );
+    assert.ok(calls.every((call) => call.body.message_thread_id === 22));
+    const openMarkup = calls[0]!.body.reply_markup as {
+      inline_keyboard: Array<Array<{ text: string }>>;
+    };
+    assert.equal(openMarkup.inline_keyboard.length, 2);
+    assert.equal(openMarkup.inline_keyboard[1]?.[0]?.text, "🎯 Entry spot:double");
+
+    calls = [];
+    config.telegram.chatIds = ["1001"];
+    queuedResponses = [okResponse(601)];
+    const closePayload: ClusterClosePayload = {
+      mint: MINT,
+      symbol: "TAPP",
+      poolAddress: POOL.address,
+      binStep: 100,
+      baseFeePct: 1,
+      summary: null,
+    };
+    const closeId = await sendClusterCloseAlert(closePayload, 501);
+    assert.equal(closeId, 601);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.body.message_thread_id, 22);
+    assert.equal(calls[0]!.body.chat_id, "1001");
+    assert.equal("disable_notification" in calls[0]!.body, false);
+    assert.deepEqual(calls[0]!.body.reply_parameters, {
+      message_id: 501,
+      allow_sending_without_reply: true,
+    });
+    assert.match(String(calls[0]!.body.text), /C5 CLOSE/);
+    const closeMarkup = calls[0]!.body.reply_markup as {
+      inline_keyboard: Array<Array<{ text: string; url?: string; copy_text?: { text: string } }>>;
+    };
+    assert.equal(closeMarkup.inline_keyboard.length, 1);
+    assert.deepEqual(
+      closeMarkup.inline_keyboard[0]?.map((button) => button.text),
+      ["📋 Copy CA", "GMGN", "Meteora"],
+    );
+    assert.ok(closeMarkup.inline_keyboard.flat().every((button) => !button.text.includes("Entry")));
+  });
+
+  it("close-alert copy_text fallback preserves reply_parameters, thread, and URL buttons", async () => {
+    installFetchMock();
+    config.telegram.token = "test-token";
+    config.telegram.chatIds = ["1001"];
+    config.telegram.threads = { runner: undefined, cluster: 22, watchlist: undefined };
+    config.telegram.entrybotUsername = "meteoraentrybot";
+    queuedResponses = [
+      new Response("Bad Request: copy_text is not supported", { status: 400 }),
+      okResponse(777),
+    ];
+    const payload: ClusterClosePayload = {
+      mint: MINT,
+      symbol: "TAPP",
+      poolAddress: POOL.address,
+      binStep: 100,
+      baseFeePct: 1,
+      summary: null,
+    };
+
+    const id = await sendClusterCloseAlert(payload, 501);
+    assert.equal(id, 777);
+    assert.equal(calls.length, 2);
+    for (const call of calls) {
+      assert.equal(call.body.message_thread_id, 22);
+      assert.deepEqual(call.body.reply_parameters, {
+        message_id: 501,
+        allow_sending_without_reply: true,
+      });
+    }
+    const retryRows = (calls[1]!.body.reply_markup as {
+      inline_keyboard: Array<Array<{ text: string; url?: string }>>;
+    }).inline_keyboard;
+    assert.equal(retryRows.length, 1);
+    assert.deepEqual(
+      retryRows[0]?.map((button) => button.text),
+      ["GMGN", "Meteora"],
+    );
+    assert.ok(retryRows.flat().every((button) => "url" in button && !button.text.includes("Entry")));
+  });
+
   it("sendTestMessage sends one concise message per configured topic, Watchlist silent", async () => {
     installFetchMock();
     config.telegram.token = "test-token";
@@ -447,12 +563,16 @@ describe("Telegram config and strat.conf parsing", () => {
     assert.equal(config.telegram.threads.watchlist, undefined);
     assert.equal(config.telegram.watchlistSilent, true);
     assert.equal(config.telegram.entrybotUsername, undefined);
+    assert.equal(config.clusterAlert.closeEnabled, true);
+    assert.equal(config.clusterAlert.closeConfirmMin, 3);
     const summary = summarizeConfig();
     assert.equal(summary.telegramThreadRunner, null);
     assert.equal(summary.telegramThreadCluster, null);
     assert.equal(summary.telegramThreadWatchlist, null);
     assert.equal(summary.watchlistSilent, true);
     assert.equal(summary.entrybotUsername, null);
+    assert.equal(summary.clusterCloseAlertEnabled, true);
+    assert.equal(summary.clusterCloseConfirmMin, 3);
     assert.equal(summary.telegram, "configured");
     assert.equal("token" in summary, false);
   });
@@ -526,6 +646,31 @@ describe("Telegram config and strat.conf parsing", () => {
     assert.equal(field?.parse(""), undefined);
     assert.equal(field?.parse(" @meteoraentrybot "), "meteoraentrybot");
     assert.throws(() => field?.parse("bad-name"), /Invalid ENTRYBOT_USERNAME/);
+  });
+
+  it("parses and validates CLUSTER_CLOSE_ALERT_ENABLED and CLUSTER_CLOSE_CONFIRM_MIN in strat.conf", () => {
+    const clusterKeys = FIELDS.filter((field) => field.group === "cluster").map((field) => field.key);
+    assert.ok(clusterKeys.includes("CLUSTER_CLOSE_ALERT_ENABLED"));
+    assert.ok(clusterKeys.includes("CLUSTER_CLOSE_CONFIRM_MIN"));
+
+    const applied = applyStratText(
+      ["CLUSTER_CLOSE_ALERT_ENABLED=false", "CLUSTER_CLOSE_CONFIRM_MIN=7"].join("\n"),
+    );
+    assert.deepEqual(applied.errors, []);
+    assert.equal(config.clusterAlert.closeEnabled, false);
+    assert.equal(config.clusterAlert.closeConfirmMin, 7);
+    const summary = summarizeConfig();
+    assert.equal(summary.clusterCloseAlertEnabled, false);
+    assert.equal(summary.clusterCloseConfirmMin, 7);
+    assert.ok(applied.changes.some((change) => change.key === "CLUSTER_CLOSE_ALERT_ENABLED" && change.to === false));
+    assert.ok(applied.changes.some((change) => change.key === "CLUSTER_CLOSE_CONFIRM_MIN" && change.to === 7));
+
+    const bad = applyStratText(
+      ["CLUSTER_CLOSE_ALERT_ENABLED=maybe", "CLUSTER_CLOSE_CONFIRM_MIN=61"].join("\n"),
+    );
+    assert.equal(bad.errors.length, 2);
+    assert.equal(config.clusterAlert.closeEnabled, false);
+    assert.equal(config.clusterAlert.closeConfirmMin, 7);
   });
 
   it("clears thread ids with 0/empty and rejects negative, fractional, or non-boolean values", () => {

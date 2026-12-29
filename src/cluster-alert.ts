@@ -1,6 +1,15 @@
 import { config } from "./config.js";
 import { log } from "./logger.js";
-import { getClusterAlertLastAt, getState, setClusterAlertLastAt } from "./db.js";
+import {
+  deleteClusterOpenEpisode,
+  getClusterAlertLastAt,
+  getState,
+  listClusterOpenEpisodes,
+  setClusterAlertLastAt,
+  updateClusterOpenEpisode,
+  upsertClusterOpenEpisode,
+  type ClusterOpenEpisode,
+} from "./db.js";
 import { recentRunnerCrossSignal } from "./cross-signal.js";
 import { getMeteoraDiscovery30m, getMeteoraSolPools } from "./meteora.js";
 import {
@@ -18,7 +27,18 @@ import {
   type ClusterWalletPool,
   type ClusterWalletSnapshot,
 } from "./cluster-alert-core.js";
-import { sendClusterAlert } from "./telegram.js";
+import {
+  CLUSTER_CLOSE_MAX_ATTEMPTS,
+  aggregateClusterEpisodePnl,
+  buildClusterCloseMessage,
+  collectMintActivity,
+  evaluateClusterCloseState,
+  fetchEpisodeClosedPnl,
+  nextClusterCloseAttempt,
+  type ClusterClosePayload,
+  type ClusterClosePnlSummary,
+} from "./cluster-close-core.js";
+import { sendClusterAlert, sendClusterCloseAlert } from "./telegram.js";
 
 const CLUSTER_FETCH_CONCURRENCY = 3;
 
@@ -158,6 +178,7 @@ async function publishTrigger(trigger: ClusterAlertTrigger): Promise<void> {
     crossSignal,
   };
 
+  let openMessageId: number | undefined;
   if (config.dryRun) {
     console.log(buildClusterAlertMessage(payload));
     console.log("");
@@ -167,9 +188,150 @@ async function publishTrigger(trigger: ClusterAlertTrigger): Promise<void> {
       pool: pool.address,
     });
   } else {
-    await sendClusterAlert(payload);
+    openMessageId = await sendClusterAlert(payload);
+  }
+  if (config.clusterAlert.closeEnabled) {
+    const activity = collectMintActivity(walletPools, trigger.mint);
+    const poolAddresses = [
+      ...new Set([...activity.poolAddresses, ...summary.poolAddresses, pool.address].filter(Boolean)),
+    ].sort();
+    const wallets = [...new Set([...activity.wallets, ...trigger.wallets].filter(Boolean))].sort();
+    upsertClusterOpenEpisode({
+      mint: trigger.mint,
+      symbol: symbol || null,
+      poolAddress: pool.address,
+      poolBinStep: Number.isFinite(pool.binStep) ? pool.binStep : null,
+      poolBaseFee: Number.isFinite(pool.baseFeePct) ? pool.baseFeePct : null,
+      poolAddresses,
+      wallets,
+      startedAtMs: trigger.episodeStartedAt,
+      openMessageId:
+        typeof openMessageId === "number" && Number.isInteger(openMessageId) && openMessageId > 0
+          ? openMessageId
+          : null,
+      zeroSinceMs: null,
+      closeAttempts: 0,
+    });
   }
   setClusterAlertLastAt(trigger.mint, Date.now());
+}
+
+async function deliverClusterClose(
+  payload: ClusterClosePayload,
+  replyToMessageId?: number,
+): Promise<void> {
+  if (config.dryRun) {
+    console.log(buildClusterCloseMessage(payload));
+    console.log("");
+    log.info(`cluster close alert logged (dry run) $${payload.symbol ?? "?"}`, {
+      mint: payload.mint,
+      fallback: !payload.summary || payload.summary.totalPositions <= 0,
+    });
+    return;
+  }
+  await sendClusterCloseAlert(payload, replyToMessageId);
+}
+
+async function attemptClusterClose(episode: ClusterOpenEpisode): Promise<void> {
+  const label = episode.symbol || "?";
+  let summary: ClusterClosePnlSummary | null = null;
+  let failureReason: string | null = null;
+  try {
+    const positions = await fetchEpisodeClosedPnl(episode);
+    summary = aggregateClusterEpisodePnl(positions, episode);
+    if (summary.totalPositions <= 0) failureReason = "no_closed_positions";
+  } catch (error) {
+    failureReason = error instanceof Error ? error.message : String(error);
+  }
+
+  if (summary && summary.totalPositions > 0) {
+    const payload: ClusterClosePayload = {
+      mint: episode.mint,
+      symbol: episode.symbol ?? undefined,
+      poolAddress: episode.poolAddress,
+      binStep: episode.poolBinStep,
+      baseFeePct: episode.poolBaseFee,
+      summary,
+    };
+    try {
+      await deliverClusterClose(payload, episode.openMessageId ?? undefined);
+      deleteClusterOpenEpisode(episode.mint);
+      log.info("cluster close alert sent", {
+        mint: episode.mint,
+        positions: summary.totalPositions,
+        pnlSol: summary.totalPnlSol,
+      });
+    } catch (error) {
+      log.error("cluster close delivery failed", {
+        mint: episode.mint,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+
+  const { attempts, exhausted } = nextClusterCloseAttempt(episode.closeAttempts);
+  if (exhausted) {
+    const fallbackPayload: ClusterClosePayload = {
+      mint: episode.mint,
+      symbol: episode.symbol ?? undefined,
+      poolAddress: episode.poolAddress,
+      binStep: episode.poolBinStep,
+      baseFeePct: episode.poolBaseFee,
+      summary: null,
+    };
+    try {
+      await deliverClusterClose(fallbackPayload, episode.openMessageId ?? undefined);
+      deleteClusterOpenEpisode(episode.mint);
+      log.warn("cluster close fallback sent", {
+        mint: episode.mint,
+        attempts,
+        reason: failureReason,
+      });
+    } catch (error) {
+      log.error("cluster close fallback delivery failed", {
+        mint: episode.mint,
+        attempts,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+
+  updateClusterOpenEpisode(episode.mint, { closeAttempts: attempts });
+  log.info("cluster close pnl pending", {
+    mint: episode.mint,
+    symbol: label,
+    attempts,
+    maxAttempts: CLUSTER_CLOSE_MAX_ATTEMPTS,
+    reason: failureReason,
+  });
+}
+
+async function evaluateOpenClusterEpisodes(nowMs: number, allWalletsOk: boolean): Promise<void> {
+  if (!config.clusterAlert.closeEnabled) return;
+  const episodes = listClusterOpenEpisodes();
+  for (const episode of episodes) {
+    const activity = collectMintActivity(walletPools, episode.mint);
+    const evaluation = evaluateClusterCloseState(episode, {
+      activeWallets: activity.wallets,
+      activePoolAddresses: activity.poolAddresses,
+      allWalletsOk,
+      nowMs,
+      confirmMs: config.clusterAlert.closeConfirmMin * 60_000,
+    });
+    if (evaluation.changed) {
+      updateClusterOpenEpisode(episode.mint, {
+        wallets: evaluation.episode.wallets,
+        poolAddresses: evaluation.episode.poolAddresses,
+        zeroSinceMs: evaluation.episode.zeroSinceMs,
+        closeAttempts: evaluation.episode.closeAttempts,
+      });
+    }
+    if (evaluation.action === "close_due") {
+      await attemptClusterClose(evaluation.episode);
+    }
+  }
 }
 
 async function pollClusterAlert(nowMs: number): Promise<void> {
@@ -218,6 +380,16 @@ async function pollClusterAlert(nowMs: number): Promise<void> {
     } catch (error) {
       log.error("cluster alert delivery failed", {
         mint: trigger.mint,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  if (config.clusterAlert.closeEnabled) {
+    try {
+      await evaluateOpenClusterEpisodes(nowMs, walletsOk === CLUSTER_C5_WALLETS.length);
+    } catch (error) {
+      log.error("cluster close evaluation failed", {
         error: error instanceof Error ? error.message : String(error),
       });
     }

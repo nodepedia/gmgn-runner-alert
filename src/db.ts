@@ -33,6 +33,21 @@ db.exec(`
     last_alert_at INTEGER NOT NULL
   );
 `);
+db.exec(`
+  CREATE TABLE IF NOT EXISTS cluster_open_episodes (
+    mint TEXT PRIMARY KEY,
+    symbol TEXT,
+    pool_address TEXT NOT NULL,
+    pool_bin_step INTEGER,
+    pool_base_fee REAL,
+    pool_addresses_json TEXT NOT NULL,
+    wallets_json TEXT NOT NULL,
+    started_at_ms INTEGER NOT NULL,
+    open_message_id INTEGER,
+    zero_since_ms INTEGER,
+    close_attempts INTEGER NOT NULL DEFAULT 0
+  );
+`);
 
 export interface TokenState {
   mint: string;
@@ -174,4 +189,155 @@ export function getClusterAlertLastAt(mint: string): number | undefined {
 
 export function setClusterAlertLastAt(mint: string, atMs: number): void {
   clusterCooldownUpsertStmt.run(mint, Math.floor(atMs));
+}
+
+export interface ClusterOpenEpisode {
+  mint: string;
+  symbol: string | null;
+  poolAddress: string;
+  poolBinStep: number | null;
+  poolBaseFee: number | null;
+  poolAddresses: string[];
+  wallets: string[];
+  startedAtMs: number;
+  openMessageId: number | null;
+  zeroSinceMs: number | null;
+  closeAttempts: number;
+}
+
+interface ClusterOpenEpisodeRow {
+  mint: string;
+  symbol: string | null;
+  pool_address: string;
+  pool_bin_step: number | null;
+  pool_base_fee: number | null;
+  pool_addresses_json: string;
+  wallets_json: string;
+  started_at_ms: number;
+  open_message_id: number | null;
+  zero_since_ms: number | null;
+  close_attempts: number;
+}
+
+function parseJsonStringArray(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function mapClusterOpenEpisode(row: ClusterOpenEpisodeRow): ClusterOpenEpisode {
+  return {
+    mint: row.mint,
+    symbol: row.symbol,
+    poolAddress: row.pool_address,
+    poolBinStep: row.pool_bin_step === null ? null : Number(row.pool_bin_step),
+    poolBaseFee: row.pool_base_fee === null ? null : Number(row.pool_base_fee),
+    poolAddresses: parseJsonStringArray(row.pool_addresses_json),
+    wallets: parseJsonStringArray(row.wallets_json),
+    startedAtMs: Number(row.started_at_ms),
+    openMessageId: row.open_message_id === null ? null : Number(row.open_message_id),
+    zeroSinceMs: row.zero_since_ms === null ? null : Number(row.zero_since_ms),
+    closeAttempts: Number(row.close_attempts) || 0,
+  };
+}
+
+const clusterEpisodeSelectStmt = db.prepare(
+  "SELECT * FROM cluster_open_episodes WHERE mint = ?",
+);
+const clusterEpisodeListStmt = db.prepare(
+  "SELECT * FROM cluster_open_episodes ORDER BY started_at_ms ASC, mint ASC",
+);
+const clusterEpisodeUpsertStmt = db.prepare(`
+  INSERT INTO cluster_open_episodes (
+    mint, symbol, pool_address, pool_bin_step, pool_base_fee,
+    pool_addresses_json, wallets_json, started_at_ms, open_message_id,
+    zero_since_ms, close_attempts
+  )
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(mint) DO UPDATE SET
+    symbol = excluded.symbol,
+    pool_address = excluded.pool_address,
+    pool_bin_step = excluded.pool_bin_step,
+    pool_base_fee = excluded.pool_base_fee,
+    pool_addresses_json = excluded.pool_addresses_json,
+    wallets_json = excluded.wallets_json,
+    started_at_ms = excluded.started_at_ms,
+    open_message_id = excluded.open_message_id,
+    zero_since_ms = excluded.zero_since_ms,
+    close_attempts = excluded.close_attempts
+`);
+const clusterEpisodeDeleteStmt = db.prepare("DELETE FROM cluster_open_episodes WHERE mint = ?");
+
+export function upsertClusterOpenEpisode(episode: ClusterOpenEpisode): void {
+  clusterEpisodeUpsertStmt.run(
+    episode.mint,
+    episode.symbol ?? null,
+    episode.poolAddress,
+    episode.poolBinStep ?? null,
+    episode.poolBaseFee ?? null,
+    JSON.stringify(episode.poolAddresses ?? []),
+    JSON.stringify(episode.wallets ?? []),
+    Math.floor(Number(episode.startedAtMs)),
+    episode.openMessageId == null ? null : Math.floor(Number(episode.openMessageId)),
+    episode.zeroSinceMs == null ? null : Math.floor(Number(episode.zeroSinceMs)),
+    Math.max(0, Math.floor(Number(episode.closeAttempts) || 0)),
+  );
+}
+
+export function getClusterOpenEpisode(mint: string): ClusterOpenEpisode | undefined {
+  const row = clusterEpisodeSelectStmt.get(mint) as ClusterOpenEpisodeRow | undefined;
+  return row ? mapClusterOpenEpisode(row) : undefined;
+}
+
+export function listClusterOpenEpisodes(): ClusterOpenEpisode[] {
+  const rows = clusterEpisodeListStmt.all() as unknown as ClusterOpenEpisodeRow[];
+  return rows.map(mapClusterOpenEpisode);
+}
+
+export type ClusterOpenEpisodePatch = Partial<Omit<ClusterOpenEpisode, "mint">>;
+
+export function updateClusterOpenEpisode(
+  mint: string,
+  patch: ClusterOpenEpisodePatch,
+): ClusterOpenEpisode | undefined {
+  const sets: string[] = [];
+  const values: Array<string | number | null> = [];
+  const has = (key: keyof ClusterOpenEpisodePatch): boolean =>
+    Object.prototype.hasOwnProperty.call(patch, key) && patch[key] !== undefined;
+  const add = (key: keyof ClusterOpenEpisodePatch, column: string, value: string | number | null): void => {
+    sets.push(`${column} = ?`);
+    values.push(value);
+  };
+
+  if (has("symbol")) add("symbol", "symbol", patch.symbol ?? null);
+  if (has("poolAddress")) add("poolAddress", "pool_address", String(patch.poolAddress));
+  if (has("poolBinStep")) add("poolBinStep", "pool_bin_step", patch.poolBinStep == null ? null : Number(patch.poolBinStep));
+  if (has("poolBaseFee")) add("poolBaseFee", "pool_base_fee", patch.poolBaseFee == null ? null : Number(patch.poolBaseFee));
+  if (has("poolAddresses")) {
+    add("poolAddresses", "pool_addresses_json", JSON.stringify(patch.poolAddresses ?? []));
+  }
+  if (has("wallets")) add("wallets", "wallets_json", JSON.stringify(patch.wallets ?? []));
+  if (has("startedAtMs")) add("startedAtMs", "started_at_ms", Math.floor(Number(patch.startedAtMs)));
+  if (has("openMessageId")) {
+    add("openMessageId", "open_message_id", patch.openMessageId == null ? null : Math.floor(Number(patch.openMessageId)));
+  }
+  if (has("zeroSinceMs")) {
+    add("zeroSinceMs", "zero_since_ms", patch.zeroSinceMs == null ? null : Math.floor(Number(patch.zeroSinceMs)));
+  }
+  if (has("closeAttempts")) {
+    add("closeAttempts", "close_attempts", Math.max(0, Math.floor(Number(patch.closeAttempts) || 0)));
+  }
+
+  if (sets.length > 0) {
+    values.push(mint);
+    db.prepare(`UPDATE cluster_open_episodes SET ${sets.join(", ")} WHERE mint = ?`).run(...values);
+  }
+  return getClusterOpenEpisode(mint);
+}
+
+export function deleteClusterOpenEpisode(mint: string): void {
+  clusterEpisodeDeleteStmt.run(mint);
 }

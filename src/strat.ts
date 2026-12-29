@@ -557,6 +557,25 @@ export const FIELDS: FieldSpec[] = [
     },
     { integer: true, min: 30_000, max: 600_000 },
   ),
+  boolField(
+    "CLUSTER_CLOSE_ALERT_ENABLED",
+    "cluster",
+    "enable Cluster #5 close alert (PnL SOL)",
+    () => config.clusterAlert.closeEnabled,
+    (value) => {
+      config.clusterAlert.closeEnabled = value;
+    },
+  ),
+  numberField(
+    "CLUSTER_CLOSE_CONFIRM_MIN",
+    "cluster",
+    "zero-wallet close confirmation (minutes, 1..60)",
+    () => config.clusterAlert.closeConfirmMin,
+    (value) => {
+      config.clusterAlert.closeConfirmMin = value;
+    },
+    { integer: true, min: 1, max: 60 },
+  ),
 
   // --- Cycle ---------------------------------------------------------------
   numberField(

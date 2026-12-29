@@ -9,6 +9,11 @@ import {
   buildClusterAlertMessage,
   type ClusterAlertPayload,
 } from "./cluster-alert-core.js";
+import {
+  buildClusterCloseKeyboard,
+  buildClusterCloseMessage,
+  type ClusterClosePayload,
+} from "./cluster-close-core.js";
 import type { CrossSignal } from "./cross-signal.js";
 
 export interface AlertPayload {
@@ -41,6 +46,7 @@ export interface AlertPayload {
 export interface SendOptions {
   threadId?: number;
   silent?: boolean;
+  replyToMessageId?: number;
 }
 
 export type TelegramKeyboard = { inline_keyboard: InlineButton[][] };
@@ -138,8 +144,27 @@ export function buildSendMessagePayload(
     payload.message_thread_id = options.threadId;
   }
   if (options.silent === true) payload.disable_notification = true;
+  if (
+    Number.isInteger(options.replyToMessageId) &&
+    (options.replyToMessageId as number) > 0
+  ) {
+    payload.reply_parameters = {
+      message_id: options.replyToMessageId,
+      allow_sending_without_reply: true,
+    };
+  }
   if (keyboard) payload.reply_markup = keyboard;
   return payload;
+}
+
+async function readMessageId(response: Response): Promise<number | undefined> {
+  try {
+    const body = (await response.json()) as { result?: { message_id?: unknown } } | undefined;
+    const id = Number(body?.result?.message_id);
+    return Number.isInteger(id) && id > 0 ? id : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function send(
@@ -147,13 +172,13 @@ async function send(
   text: string,
   keyboard?: TelegramKeyboard,
   options: SendOptions = {},
-): Promise<void> {
+): Promise<number | undefined> {
   const payload = buildSendMessagePayload(chatId, text, keyboard, options);
 
   let response = await callTelegram("sendMessage", payload);
 
   // Older Bot API versions reject copy_text buttons. Retry without them,
-  // keeping message_thread_id and disable_notification from the original payload.
+  // keeping message_thread_id, disable_notification and reply_parameters.
   if (!response.ok && keyboard) {
     const errorText = await response.text();
     if (errorText.includes("copy_text") || errorText.includes("reply_markup")) {
@@ -173,19 +198,27 @@ async function send(
     const errorText = await response.text();
     throw new Error(`Telegram HTTP ${response.status}: ${errorText.slice(0, 300)}`);
   }
+  return readMessageId(response);
 }
 
 async function broadcast(
   text: string,
   keyboard?: TelegramKeyboard,
   options: SendOptions = {},
-): Promise<void> {
+): Promise<number | undefined> {
   if (!config.telegram.token || config.telegram.chatIds.length === 0) {
     throw new Error("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID is not configured");
   }
+  let firstMessageId: number | undefined;
+  let isFirstChat = true;
   for (const chatId of config.telegram.chatIds) {
-    await send(chatId, text, keyboard, options);
+    const messageId = await send(chatId, text, keyboard, options);
+    if (isFirstChat) {
+      firstMessageId = messageId;
+      isFirstChat = false;
+    }
   }
+  return firstMessageId;
 }
 
 export async function sendAlert(payload: AlertPayload): Promise<void> {
@@ -197,13 +230,32 @@ export async function sendAlert(payload: AlertPayload): Promise<void> {
   log.info(`alert sent $${payload.symbol}`, { mint: payload.mint });
 }
 
-export async function sendClusterAlert(payload: ClusterAlertPayload): Promise<void> {
-  await broadcast(
+export async function sendClusterAlert(
+  payload: ClusterAlertPayload,
+): Promise<number | undefined> {
+  const messageId = await broadcast(
     buildClusterAlertMessage(payload),
     buildClusterAlertKeyboard(payload.mint, payload.pool.address, config.telegram.entrybotUsername),
     { threadId: config.telegram.threads.cluster },
   );
   log.info(`cluster alert sent $${payload.symbol ?? "?"}`, { mint: payload.mint });
+  return messageId;
+}
+
+export async function sendClusterCloseAlert(
+  payload: ClusterClosePayload,
+  replyToMessageId?: number,
+): Promise<number | undefined> {
+  const messageId = await broadcast(
+    buildClusterCloseMessage(payload),
+    buildClusterCloseKeyboard(payload.mint, payload.poolAddress),
+    { threadId: config.telegram.threads.cluster, replyToMessageId },
+  );
+  log.info(`cluster close alert sent $${payload.symbol ?? "?"}`, {
+    mint: payload.mint,
+    fallback: !payload.summary || payload.summary.totalPositions <= 0,
+  });
+  return messageId;
 }
 
 /**
