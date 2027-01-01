@@ -265,9 +265,15 @@ describe("parseClusterOpenPools", () => {
       symbol: "TAPP",
       balancesSol: 1.25,
       inRange: true,
+      depositSol: 0,
+      pnlSol: 0,
+      unclaimedFeesSol: 0,
     });
     assert.equal(parsed[1]?.mint, MINT_B);
     assert.equal(parsed[1]?.inRange, false);
+    assert.equal(parsed[1]?.depositSol, 0);
+    assert.equal(parsed[1]?.pnlSol, 0);
+    assert.equal(parsed[1]?.unclaimedFeesSol, 0);
   });
 });
 

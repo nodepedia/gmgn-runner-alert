@@ -576,6 +576,25 @@ export const FIELDS: FieldSpec[] = [
     },
     { integer: true, min: 1, max: 60 },
   ),
+  boolField(
+    "CLUSTER_BOARD_ENABLED",
+    "cluster",
+    "enable Cluster #5 Open Live Board (edit 1 pesan)",
+    () => config.clusterAlert.boardEnabled,
+    (value) => {
+      config.clusterAlert.boardEnabled = value;
+    },
+  ),
+  numberField(
+    "CLUSTER_BOARD_INTERVAL_MIN",
+    "cluster",
+    "board edit interval (minutes, 5..1440)",
+    () => config.clusterAlert.boardIntervalMin,
+    (value) => {
+      config.clusterAlert.boardIntervalMin = value;
+    },
+    { integer: true, min: 5, max: 1_440 },
+  ),
 
   // --- Cycle ---------------------------------------------------------------
   numberField(

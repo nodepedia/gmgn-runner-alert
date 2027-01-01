@@ -12,6 +12,9 @@ export interface ClusterWalletPool {
   symbol?: string;
   balancesSol: number;
   inRange: boolean;
+  depositSol: number;
+  pnlSol: number;
+  unclaimedFeesSol: number;
 }
 
 export interface ClusterWalletSnapshot {
@@ -91,6 +94,9 @@ export function parseClusterOpenPools(pools: readonly unknown[]): ClusterWalletP
       symbol,
       balancesSol: asFinite(raw.balancesSol) ?? 0,
       inRange,
+      depositSol: asFinite(raw.totalDepositSol) ?? 0,
+      pnlSol: asFinite(raw.pnlSol) ?? 0,
+      unclaimedFeesSol: asFinite(raw.unclaimedFeesSol) ?? 0,
     });
   }
 

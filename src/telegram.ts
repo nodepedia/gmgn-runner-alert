@@ -15,6 +15,11 @@ import {
   type ClusterClosePayload,
 } from "./cluster-close-core.js";
 import type { CrossSignal } from "./cross-signal.js";
+import {
+  getClusterBoardState,
+  upsertClusterBoardState,
+  type ClusterBoardState,
+} from "./db.js";
 
 export interface AlertPayload {
   mint: string;
@@ -256,6 +261,127 @@ export async function sendClusterCloseAlert(
     fallback: !payload.summary || payload.summary.totalPositions <= 0,
   });
   return messageId;
+}
+
+export interface ClusterBoardStore {
+  get(chatId: string): ClusterBoardState | undefined;
+  upsert(state: ClusterBoardState): void;
+}
+
+export interface ClusterBoardUpsertDeps {
+  store?: ClusterBoardStore;
+  call?: (method: string, body: Record<string, unknown>) => Promise<Response>;
+  nowMs?: number;
+  threadId?: number;
+}
+
+const telegramClusterBoardStore: ClusterBoardStore = {
+  get: getClusterBoardState,
+  upsert: upsertClusterBoardState,
+};
+
+function normalizeThreadId(threadId: number | undefined): number | null {
+  return Number.isInteger(threadId) && (threadId as number) > 0 ? (threadId as number) : null;
+}
+
+function isUneditableErrorMessage(errorText: string): boolean {
+  const lower = errorText.toLowerCase();
+  return (
+    lower.includes("message to edit not found") ||
+    lower.includes("message_id_invalid") ||
+    lower.includes("message can't be edited") ||
+    lower.includes("message can’t be edited")
+  );
+}
+
+async function sendClusterBoardMessage(
+  chatId: string,
+  text: string,
+  threadId: number | null,
+  call: (method: string, body: Record<string, unknown>) => Promise<Response>,
+): Promise<number> {
+  const payload = buildSendMessagePayload(chatId, text, undefined, {
+    threadId: threadId ?? undefined,
+    silent: true,
+  });
+  const response = await call("sendMessage", payload);
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`Telegram HTTP ${response.status}: ${errorText.slice(0, 300)}`);
+  }
+  const messageId = await readMessageId(response);
+  if (messageId === undefined) {
+    throw new Error("Telegram sendMessage returned no message_id for cluster board");
+  }
+  return messageId;
+}
+
+/**
+ * Update Live Board C5 untuk satu chat: kirim 1 pesan (silent) bila belum ada
+ * message_id atau thread berubah, selain itu editMessageText di tempat.
+ * Error 5xx/429/jaringan dilempar tanpa menghapus message_id lama (tanpa resend).
+ */
+export async function upsertClusterOpenBoardForChat(
+  chatId: string,
+  text: string,
+  deps: ClusterBoardUpsertDeps = {},
+): Promise<ClusterBoardState> {
+  const store = deps.store ?? telegramClusterBoardStore;
+  const call = deps.call ?? callTelegram;
+  const nowMs = deps.nowMs ?? Date.now();
+  const configuredThread = deps.threadId !== undefined ? deps.threadId : config.telegram.threads.cluster;
+  const threadId = normalizeThreadId(configuredThread);
+  const previous = store.get(chatId);
+
+  if (previous && previous.messageId > 0 && (previous.threadId ?? null) === threadId) {
+    const response = await call("editMessageText", {
+      chat_id: chatId,
+      message_id: previous.messageId,
+      text,
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+    });
+    if (response.ok) {
+      const next: ClusterBoardState = { ...previous, updatedAtMs: nowMs };
+      store.upsert(next);
+      return next;
+    }
+    const errorText = await response.text();
+    if (response.status === 400 && errorText.includes("message is not modified")) {
+      const next: ClusterBoardState = { ...previous, updatedAtMs: nowMs };
+      store.upsert(next);
+      return next;
+    }
+    if (response.status === 400 && isUneditableErrorMessage(errorText)) {
+      log.warn("cluster board message cannot be edited, sending a new one", {
+        chatId,
+        messageId: previous.messageId,
+        error: errorText.slice(0, 200),
+      });
+    } else {
+      throw new Error(`Telegram HTTP ${response.status}: ${errorText.slice(0, 300)}`);
+    }
+  }
+
+  const messageId = await sendClusterBoardMessage(chatId, text, threadId, call);
+  const next: ClusterBoardState = { chatId, threadId, messageId, updatedAtMs: nowMs };
+  store.upsert(next);
+  return next;
+}
+
+/** Update Live Board C5 untuk semua TELEGRAM_CHAT_ID (1 pesan diedit di tempat). */
+export async function upsertClusterOpenBoard(text: string): Promise<void> {
+  if (!config.telegram.token || config.telegram.chatIds.length === 0) {
+    throw new Error("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID is not configured");
+  }
+  for (const chatId of config.telegram.chatIds) {
+    const state = await upsertClusterOpenBoardForChat(chatId, text);
+    log.info("cluster board updated", {
+      chatId,
+      messageId: state.messageId,
+      threadId: state.threadId,
+    });
+  }
 }
 
 /**

@@ -49,6 +49,15 @@ db.exec(`
   );
 `);
 
+db.exec(`
+  CREATE TABLE IF NOT EXISTS cluster_board_state (
+    chat_id TEXT PRIMARY KEY,
+    thread_id INTEGER,
+    message_id INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+  );
+`);
+
 export interface TokenState {
   mint: string;
   symbol: string | null;
@@ -340,4 +349,62 @@ export function updateClusterOpenEpisode(
 
 export function deleteClusterOpenEpisode(mint: string): void {
   clusterEpisodeDeleteStmt.run(mint);
+}
+
+export interface ClusterBoardState {
+  chatId: string;
+  threadId: number | null;
+  messageId: number;
+  updatedAtMs: number;
+}
+
+interface ClusterBoardStateRow {
+  chat_id: string;
+  thread_id: number | null;
+  message_id: number;
+  updated_at_ms: number;
+}
+
+const clusterBoardSelectStmt = db.prepare("SELECT * FROM cluster_board_state WHERE chat_id = ?");
+const clusterBoardUpsertStmt = db.prepare(`
+  INSERT INTO cluster_board_state (chat_id, thread_id, message_id, updated_at_ms)
+  VALUES (?, ?, ?, ?)
+  ON CONFLICT(chat_id) DO UPDATE SET
+    thread_id = excluded.thread_id,
+    message_id = excluded.message_id,
+    updated_at_ms = excluded.updated_at_ms
+`);
+const clusterBoardDeleteStmt = db.prepare("DELETE FROM cluster_board_state WHERE chat_id = ?");
+
+export function getClusterBoardState(chatId: string): ClusterBoardState | undefined {
+  const row = clusterBoardSelectStmt.get(chatId) as ClusterBoardStateRow | undefined;
+  if (!row) return undefined;
+  return {
+    chatId: row.chat_id,
+    threadId: row.thread_id === null ? null : Number(row.thread_id),
+    messageId: Number(row.message_id),
+    updatedAtMs: Number(row.updated_at_ms),
+  };
+}
+
+export function upsertClusterBoardState(state: {
+  chatId: string;
+  threadId?: number | null;
+  messageId: number;
+  updatedAtMs: number;
+}): void {
+  const threadId =
+    state.threadId == null || !Number.isFinite(Number(state.threadId))
+      ? null
+      : Math.floor(Number(state.threadId));
+  clusterBoardUpsertStmt.run(
+    state.chatId,
+    threadId,
+    Math.floor(Number(state.messageId)),
+    Math.floor(Number(state.updatedAtMs)),
+  );
+}
+
+export function deleteClusterBoardState(chatId: string): void {
+  clusterBoardDeleteStmt.run(chatId);
 }

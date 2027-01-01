@@ -3,6 +3,7 @@ import { log } from "./logger.js";
 import {
   deleteClusterOpenEpisode,
   getClusterAlertLastAt,
+  getClusterBoardState,
   getState,
   listClusterOpenEpisodes,
   setClusterAlertLastAt,
@@ -38,7 +39,18 @@ import {
   type ClusterClosePayload,
   type ClusterClosePnlSummary,
 } from "./cluster-close-core.js";
-import { sendClusterAlert, sendClusterCloseAlert } from "./telegram.js";
+import {
+  ClusterBoardDryRunThrottle,
+  buildClusterBoard,
+  buildClusterBoardMessage,
+  evaluateClusterBoardDue,
+  updateDueClusterBoardChats,
+} from "./cluster-board-core.js";
+import {
+  sendClusterAlert,
+  sendClusterCloseAlert,
+  upsertClusterOpenBoardForChat,
+} from "./telegram.js";
 
 const CLUSTER_FETCH_CONCURRENCY = 3;
 
@@ -48,6 +60,7 @@ export const CLUSTER_C5_WALLETS = SMART_LP_WATCHLIST.filter((wallet) =>
 
 const detector = new ClusterAlertDetector(CLUSTER_C5_WALLETS.map((wallet) => wallet.addr));
 const walletPools = new Map<string, ClusterWalletPool[]>();
+const dryRunBoardThrottle = new ClusterBoardDryRunThrottle();
 let lastPollAt = 0;
 let inflight: Promise<void> | null = null;
 
@@ -334,6 +347,72 @@ async function evaluateOpenClusterEpisodes(nowMs: number, allWalletsOk: boolean)
   }
 }
 
+async function maybeUpdateClusterBoard(nowMs: number, walletsOk: number): Promise<void> {
+  if (!config.clusterAlert.enabled || !config.clusterAlert.boardEnabled || !detector.isSeeded) {
+    return;
+  }
+  if (config.telegram.chatIds.length === 0) return;
+  const allWalletsOk = walletsOk === CLUSTER_C5_WALLETS.length;
+  const intervalMs = config.clusterAlert.boardIntervalMin * 60_000;
+
+  if (config.dryRun) {
+    // Throttle di memori: tidak menulis cluster_board_state dan tidak spam log.
+    if (!dryRunBoardThrottle.shouldLog({ nowMs, intervalMs, allWalletsOk })) return;
+    const summary = buildClusterBoard(listClusterOpenEpisodes(), walletPools, nowMs);
+    const text = buildClusterBoardMessage(summary, nowMs);
+    console.log(text);
+    console.log("");
+    log.info("cluster board logged (dry run)", {
+      active: summary.activeCount,
+      closing: summary.closingCount,
+      pnlSol: summary.totalPnlSol,
+    });
+    return;
+  }
+
+  // Due check per chatId: chat yang sudah sukses tidak diedit ulang saat chat lain retry.
+  const dueChatIds = config.telegram.chatIds.filter((chatId) =>
+    evaluateClusterBoardDue({
+      updatedAtMs: getClusterBoardState(chatId)?.updatedAtMs,
+      nowMs,
+      intervalMs,
+      allWalletsOk,
+    }).due,
+  );
+  if (dueChatIds.length === 0) return;
+  if (!config.telegram.token) {
+    log.warn("cluster board skipped: TELEGRAM_BOT_TOKEN is not configured");
+    return;
+  }
+
+  const summary = buildClusterBoard(listClusterOpenEpisodes(), walletPools, nowMs);
+  const text = buildClusterBoardMessage(summary, nowMs);
+  const result = await updateDueClusterBoardChats(
+    {
+      chatIds: dueChatIds,
+      nowMs,
+      intervalMs,
+      allWalletsOk,
+      getUpdatedAtMs: (chatId) => getClusterBoardState(chatId)?.updatedAtMs,
+      upsertForChat: (chatId, boardText) => upsertClusterOpenBoardForChat(chatId, boardText),
+    },
+    text,
+  );
+  for (const failure of result.errors) {
+    log.warn("cluster board chat update failed", failure);
+  }
+  if (result.updatedChatIds.length > 0) {
+    log.info("cluster board refreshed", {
+      chats: result.updatedChatIds,
+      failedChats: result.failedChatIds,
+      active: summary.activeCount,
+      closing: summary.closingCount,
+      pnlSol: summary.totalPnlSol,
+      roiPct: summary.totalRoiSolPct,
+    });
+  }
+}
+
 async function pollClusterAlert(nowMs: number): Promise<void> {
   const fetched = await mapLimit(CLUSTER_C5_WALLETS, CLUSTER_FETCH_CONCURRENCY, (wallet) =>
     fetchSmartLpWalletOpen(wallet),
@@ -393,6 +472,15 @@ async function pollClusterAlert(nowMs: number): Promise<void> {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+
+  try {
+    await maybeUpdateClusterBoard(nowMs, walletsOk);
+  } catch (error) {
+    log.warn(
+      "cluster board update failed",
+      error instanceof Error ? error.message : String(error),
+    );
   }
 }
 

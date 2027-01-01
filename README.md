@@ -57,6 +57,14 @@ MC $788K · Bal 2.1 SOL · In 2/2
 
 `⚠️ Top10 XX%` hanya tampil bila Top10 `> 35%`; `⚠️ Low MC` hanya tampil bila MCap `< $750K` atau `MC n/a`.
 
+### C5 Open Board (Live Board, edit 1 pesan)
+
+- **Isi:** ringkasan unrealized (belum dicairkan) semua episode aktif di `cluster_open_episodes`, agregasi lintas-pool per `mint` dari respons `portfolio/open` yang sama (0 request tambahan ke Meteora). Diurutkan dari ROI SOL tertinggi, maksimal 25 baris, jam `HH:MM WIB`.
+- **Syarat update:** `CLUSTER_ALERT_ENABLED=true`, `CLUSTER_BOARD_ENABLED=true`, detector sudah seeded, dan **6/6 wallet C5 sukses fetch** (fetch parsial menunda update ke siklus berikutnya). Jatuh tempo dicek per `chatId`; chat yang sudah sukses tidak diedit ulang saat chat lain masih retry. Simbol token dibersihkan dari newline/whitespace (maks 24 karakter) dan panjang pesan dijamin `<= 4096` karakter.
+- **Interval:** `CLUSTER_BOARD_INTERVAL_MIN` (default 60 menit). `message_id` + `updated_at_ms` disimpan di tabel SQLite `cluster_board_state`.
+- **Edit di tempat:** kirim pertama `sendMessage` senyap (`disable_notification`) ke `TELEGRAM_THREAD_CLUSTER`, berikutnya `editMessageText` di pesan yang sama. `message is not modified` dianggap sukses; pesan hilang/tak bisa diedit diganti 1 pesan baru; error 5xx/429/jaringan ditunda tanpa duplikat. Bot tidak memanggil `pinChatMessage`.
+- **Episode 0 wallet** (menunggu konfirmasi close) diberi label `closing` dan tidak dihitung ke total aktif. `DRY_RUN=true` hanya mencetak board ke log.
+
 ## Alur
 
 ```
@@ -133,6 +141,8 @@ Edit `strat.conf` kapan saja; perubahan aktif di siklus berikutnya tanpa restart
 | smartlp | `SMART_LP_ENABLED` / `SMART_LP_REFRESH_MS` / `SMART_LP_MIN_GROUPS` | true / 240000 / 0 |
 | cluster | `CLUSTER_ALERT_ENABLED` / `CLUSTER_ALERT_MIN_WALLETS` / `CLUSTER_ALERT_WINDOW_MIN` | true / 2 / 60 |
 | cluster | `CLUSTER_ALERT_COOLDOWN_MIN` / `CLUSTER_ALERT_MAX_TOP10_PCT` / `CLUSTER_ALERT_REFRESH_MS` | 240 / 45 / 90000 |
+| cluster | `CLUSTER_CLOSE_ALERT_ENABLED` / `CLUSTER_CLOSE_CONFIRM_MIN` | true / 3 |
+| cluster | `CLUSTER_BOARD_ENABLED` / `CLUSTER_BOARD_INTERVAL_MIN` | true / 60 |
 | runtime | `POLL_INTERVAL_MS` / `MAX_CANDIDATES_PER_CYCLE` / `COOLDOWN_MINUTES` | 30000 / 35 / 60 |
 | runtime | `DRY_RUN` / `DB_PATH` | false / data/bot.db |
 | cache | `INFO_CACHE_MS` / `SECURITY_CACHE_MS` / `METEORA_CACHE_MS` | 55000 / 3600000 / 180000 |

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { buildClusterAlertKeyboard, type ClusterAlertPayload } from "./cluster-alert-core.js";
 import type { ClusterClosePayload } from "./cluster-close-core.js";
 import type { AlertPayload } from "./telegram.js";
+import type { ClusterBoardState } from "./db.js";
 
 // Isolate config tests from any real .env; set required env before importing config.
 process.env.DOTENV_CONFIG_PATH = join(tmpdir(), "gmgn-runner-alert-test-no-dotenv");
@@ -14,6 +15,7 @@ process.env.TELEGRAM_BOT_TOKEN = "123456:test-token";
 process.env.TELEGRAM_CHAT_ID = "1001";
 process.env.REPORT_TIMEZONE = "Asia/Jakarta";
 process.env.REPORT_TZ_LABEL = "WIB";
+process.env.DB_PATH = join(tmpdir(), `gmgn-runner-alert-telegram-test-${process.pid}.db`);
 delete process.env.TELEGRAM_THREAD_RUNNER;
 delete process.env.TELEGRAM_THREAD_CLUSTER;
 delete process.env.TELEGRAM_THREAD_WATCHLIST;
@@ -21,6 +23,7 @@ delete process.env.WATCHLIST_SILENT;
 delete process.env.ENTRYBOT_USERNAME;
 
 const { config, summarizeConfig, parseEntrybotUsername } = await import("./config.js");
+const db = await import("./db.js");
 const {
   buildKeyboard,
   buildMessage,
@@ -30,6 +33,8 @@ const {
   sendClusterCloseAlert,
   sendTestMessage,
   sendWatchlist,
+  upsertClusterOpenBoard,
+  upsertClusterOpenBoardForChat,
 } = await import("./telegram.js");
 const { buildWatchlist } = await import("./report.js");
 const { FIELDS, applyStratText } = await import("./strat.js");
@@ -103,6 +108,8 @@ const STRAT_BASELINE = {
   entrybotUsername: config.telegram.entrybotUsername,
   clusterCloseEnabled: config.clusterAlert.closeEnabled,
   clusterCloseConfirmMin: config.clusterAlert.closeConfirmMin,
+  clusterBoardEnabled: config.clusterAlert.boardEnabled,
+  clusterBoardIntervalMin: config.clusterAlert.boardIntervalMin,
 };
 
 const originalFetch = globalThis.fetch;
@@ -147,6 +154,9 @@ afterEach(() => {
   config.telegram.entrybotUsername = STRAT_BASELINE.entrybotUsername;
   config.clusterAlert.closeEnabled = STRAT_BASELINE.clusterCloseEnabled;
   config.clusterAlert.closeConfirmMin = STRAT_BASELINE.clusterCloseConfirmMin;
+  config.clusterAlert.boardEnabled = STRAT_BASELINE.clusterBoardEnabled;
+  config.clusterAlert.boardIntervalMin = STRAT_BASELINE.clusterBoardIntervalMin;
+  for (const chatId of ["1001", "1002"]) db.deleteClusterBoardState(chatId);
 });
 
 describe("Runner / Watchlist formatters", () => {
@@ -709,5 +719,299 @@ describe("Telegram config and strat.conf parsing", () => {
     assert.equal(runnerField?.parse("0"), undefined);
     assert.equal(runnerField?.parse("789"), 789);
     assert.throws(() => runnerField?.parse("-1"), /positive whole number/);
+  });
+
+  it("parses and validates CLUSTER_BOARD_ENABLED and CLUSTER_BOARD_INTERVAL_MIN in strat.conf", () => {
+    assert.equal(config.clusterAlert.boardEnabled, true);
+    assert.equal(config.clusterAlert.boardIntervalMin, 60);
+    assert.equal(summarizeConfig().clusterBoardEnabled, true);
+    assert.equal(summarizeConfig().clusterBoardIntervalMin, 60);
+    const clusterKeys = FIELDS.filter((field) => field.group === "cluster").map((field) => field.key);
+    assert.ok(clusterKeys.includes("CLUSTER_BOARD_ENABLED"));
+    assert.ok(clusterKeys.includes("CLUSTER_BOARD_INTERVAL_MIN"));
+
+    const applied = applyStratText(
+      ["CLUSTER_BOARD_ENABLED=false", "CLUSTER_BOARD_INTERVAL_MIN=15"].join("\n"),
+    );
+    assert.deepEqual(applied.errors, []);
+    assert.equal(config.clusterAlert.boardEnabled, false);
+    assert.equal(config.clusterAlert.boardIntervalMin, 15);
+    assert.equal(summarizeConfig().clusterBoardEnabled, false);
+    assert.equal(summarizeConfig().clusterBoardIntervalMin, 15);
+    assert.ok(applied.changes.some((change) => change.key === "CLUSTER_BOARD_ENABLED" && change.to === false));
+    assert.ok(applied.changes.some((change) => change.key === "CLUSTER_BOARD_INTERVAL_MIN" && change.to === 15));
+
+    const bad = applyStratText(
+      [
+        "CLUSTER_BOARD_ENABLED=maybe",
+        "CLUSTER_BOARD_INTERVAL_MIN=4",
+        "CLUSTER_BOARD_INTERVAL_MIN=1441",
+        "CLUSTER_BOARD_INTERVAL_MIN=7.5",
+      ].join("\n"),
+    );
+    assert.equal(bad.errors.length, 4);
+    assert.equal(config.clusterAlert.boardEnabled, false);
+    assert.equal(config.clusterAlert.boardIntervalMin, 15);
+  });
+});
+
+describe("Cluster board edit-in-place (upsert)", () => {
+  function errorResponse(status: number, description: string): Response {
+    return new Response(JSON.stringify({ ok: false, error_code: status, description }), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  }
+
+  function memoryBoardStore(initial?: ClusterBoardState) {
+    let state = initial;
+    return {
+      get: () => state,
+      upsert: (next: ClusterBoardState) => {
+        state = next;
+      },
+      current: () => state,
+    };
+  }
+
+  it("sends a silent sendMessage with message_thread_id when no message_id is stored yet", async () => {
+    installFetchMock();
+    const store = memoryBoardStore();
+    const nowMs = 1_700_000_000_000;
+    queuedResponses = [okResponse(901)];
+
+    const state = await upsertClusterOpenBoardForChat("1001", "💓 <b>board</b>", {
+      store,
+      threadId: 7,
+      nowMs,
+    });
+
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0]!.url.endsWith("/sendMessage"));
+    assert.equal(calls[0]!.body.chat_id, "1001");
+    assert.equal(calls[0]!.body.message_thread_id, 7);
+    assert.equal(calls[0]!.body.disable_notification, true);
+    assert.equal(calls[0]!.body.parse_mode, "HTML");
+    assert.equal(calls[0]!.body.disable_web_page_preview, true);
+    assert.equal(calls[0]!.body.text, "💓 <b>board</b>");
+    assert.deepEqual(state, { chatId: "1001", threadId: 7, messageId: 901, updatedAtMs: nowMs });
+    assert.deepEqual(store.current(), state);
+  });
+
+  it("edits in place with editMessageText when message_id and thread_id match", async () => {
+    installFetchMock();
+    const store = memoryBoardStore({
+      chatId: "1001",
+      threadId: 7,
+      messageId: 901,
+      updatedAtMs: 1_000,
+    });
+    const nowMs = 1_700_000_060_000;
+    queuedResponses = [okResponse()];
+
+    const state = await upsertClusterOpenBoardForChat("1001", "new board text", {
+      store,
+      threadId: 7,
+      nowMs,
+    });
+
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0]!.url.endsWith("/editMessageText"));
+    assert.deepEqual(calls[0]!.body, {
+      chat_id: "1001",
+      message_id: 901,
+      text: "new board text",
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+    });
+    assert.deepEqual(state, { chatId: "1001", threadId: 7, messageId: 901, updatedAtMs: nowMs });
+    assert.ok(calls.every((call) => !call.url.endsWith("/pinChatMessage")));
+  });
+
+  it("sends a new silent message and overwrites message_id when the configured thread changed", async () => {
+    installFetchMock();
+    const store = memoryBoardStore({
+      chatId: "1001",
+      threadId: 7,
+      messageId: 901,
+      updatedAtMs: 1_000,
+    });
+    const nowMs = 1_700_000_120_000;
+    queuedResponses = [okResponse(902)];
+
+    const state = await upsertClusterOpenBoardForChat("1001", "moved thread", {
+      store,
+      threadId: 8,
+      nowMs,
+    });
+
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0]!.url.endsWith("/sendMessage"));
+    assert.equal(calls[0]!.body.message_thread_id, 8);
+    assert.equal(calls[0]!.body.disable_notification, true);
+    assert.deepEqual(state, { chatId: "1001", threadId: 8, messageId: 902, updatedAtMs: nowMs });
+    assert.deepEqual(store.current(), state);
+  });
+
+  it("treats 'message is not modified' as success without resending and refreshes updated_at_ms", async () => {
+    installFetchMock();
+    const store = memoryBoardStore({
+      chatId: "1001",
+      threadId: 7,
+      messageId: 901,
+      updatedAtMs: 1_000,
+    });
+    const nowMs = 1_700_000_180_000;
+    queuedResponses = [
+      errorResponse(
+        400,
+        "Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message",
+      ),
+    ];
+
+    const state = await upsertClusterOpenBoardForChat("1001", "same text", {
+      store,
+      threadId: 7,
+      nowMs,
+    });
+
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0]!.url.endsWith("/editMessageText"));
+    assert.deepEqual(state, { chatId: "1001", threadId: 7, messageId: 901, updatedAtMs: nowMs });
+    assert.deepEqual(store.current(), state);
+  });
+
+  it("falls back to a new silent sendMessage when the old message is gone or cannot be edited", async () => {
+    const descriptions = [
+      "Bad Request: message to edit not found",
+      "Bad Request: MESSAGE_ID_INVALID",
+      "Bad Request: message can't be edited",
+    ];
+    for (const description of descriptions) {
+      installFetchMock();
+      const store = memoryBoardStore({
+        chatId: "1001",
+        threadId: 7,
+        messageId: 901,
+        updatedAtMs: 1_000,
+      });
+      const nowMs = 1_700_000_240_000;
+      queuedResponses = [errorResponse(400, description), okResponse(903)];
+
+      const state = await upsertClusterOpenBoardForChat("1001", "fallback board", {
+        store,
+        threadId: 7,
+        nowMs,
+      });
+
+      assert.equal(calls.length, 2, description);
+      assert.ok(calls[0]!.url.endsWith("/editMessageText"));
+      assert.ok(calls[1]!.url.endsWith("/sendMessage"));
+      assert.equal(calls[1]!.body.chat_id, "1001");
+      assert.equal(calls[1]!.body.message_thread_id, 7);
+      assert.equal(calls[1]!.body.disable_notification, true);
+      assert.equal(calls[1]!.body.text, "fallback board");
+      assert.deepEqual(state, { chatId: "1001", threadId: 7, messageId: 903, updatedAtMs: nowMs });
+      assert.deepEqual(store.current(), state);
+    }
+  });
+
+  it("throws on 5xx/429 without sending a duplicate or touching the stored message_id", async () => {
+    for (const status of [500, 502, 429]) {
+      installFetchMock();
+      const original: ClusterBoardState = {
+        chatId: "1001",
+        threadId: 7,
+        messageId: 901,
+        updatedAtMs: 1_000,
+      };
+      const store = memoryBoardStore(original);
+      queuedResponses = [errorResponse(status, `Error ${status}`)];
+
+      await assert.rejects(
+        upsertClusterOpenBoardForChat("1001", "retry later", {
+          store,
+          threadId: 7,
+          nowMs: 1_700_000_300_000,
+        }),
+        new RegExp(`Telegram HTTP ${status}`),
+      );
+
+      assert.equal(calls.length, 1);
+      assert.ok(calls[0]!.url.endsWith("/editMessageText"));
+      assert.deepEqual(store.current(), original);
+    }
+  });
+
+  it("throws on network error without sending a duplicate or touching the stored message_id", async () => {
+    calls = [];
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      calls.push({ url: String(input), body });
+      throw new TypeError("fetch failed");
+    }) as typeof fetch;
+    const original: ClusterBoardState = {
+      chatId: "1001",
+      threadId: 7,
+      messageId: 901,
+      updatedAtMs: 1_000,
+    };
+    const store = memoryBoardStore(original);
+
+    await assert.rejects(
+      upsertClusterOpenBoardForChat("1001", "network down", {
+        store,
+        threadId: 7,
+        nowMs: 1_700_000_360_000,
+      }),
+      /fetch failed/,
+    );
+
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0]!.url.endsWith("/editMessageText"));
+    assert.deepEqual(store.current(), original);
+  });
+
+  it("persists via SQLite store: first call sends, second call edits the same message", async () => {
+    installFetchMock();
+    config.telegram.token = "test-token";
+    config.telegram.chatIds = ["1001"];
+    config.telegram.threads = { runner: undefined, cluster: 7, watchlist: undefined };
+    db.deleteClusterBoardState("1001");
+
+    queuedResponses = [okResponse(950)];
+    await upsertClusterOpenBoard("first board");
+    const first = db.getClusterBoardState("1001");
+    assert.equal(first?.messageId, 950);
+    assert.equal(first?.threadId, 7);
+    assert.ok((first?.updatedAtMs ?? 0) > 0);
+    assert.ok(calls[0]!.url.endsWith("/sendMessage"));
+    assert.equal(calls[0]!.body.disable_notification, true);
+    assert.equal(calls[0]!.body.message_thread_id, 7);
+
+    queuedResponses = [okResponse()];
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    await upsertClusterOpenBoard("second board");
+    const second = db.getClusterBoardState("1001");
+    assert.equal(second?.messageId, 950);
+    assert.equal(calls.length, 2);
+    assert.ok(calls[1]!.url.endsWith("/editMessageText"));
+    assert.equal(calls[1]!.body.message_id, 950);
+    assert.equal(calls[1]!.body.text, "second board");
+    assert.ok((second?.updatedAtMs ?? 0) >= (first?.updatedAtMs ?? 0));
+    assert.ok(calls.every((call) => !call.url.endsWith("/pinChatMessage")));
+  });
+
+  it("refuses to send when token/chat is not configured", async () => {
+    installFetchMock();
+    config.telegram.token = "";
+    config.telegram.chatIds = ["1001"];
+    await assert.rejects(upsertClusterOpenBoard("no token"), /is not configured/);
+    assert.equal(calls.length, 0);
+
+    config.telegram.token = "test-token";
+    config.telegram.chatIds = [];
+    await assert.rejects(upsertClusterOpenBoard("no chat"), /is not configured/);
+    assert.equal(calls.length, 0);
   });
 });

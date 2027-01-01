@@ -92,6 +92,10 @@ CLUSTER_ALERT_REFRESH_MS=90000
 CLUSTER_CLOSE_ALERT_ENABLED=true
 # Jeda konfirmasi 0 wallet aktif sebelum close (menit, bulat 1..60; default 3).
 CLUSTER_CLOSE_CONFIRM_MIN=3
+# Live Board C5 (unrealized SOL semua episode terbuka) dalam 1 pesan yang diedit di tempat.
+CLUSTER_BOARD_ENABLED=true
+# Interval edit Live Board (menit, bulat 5..1440; default 60 = 1 jam).
+CLUSTER_BOARD_INTERVAL_MIN=60
 
 # --- Siklus ---------------------------------------------------------------
 # Jeda antar siklus setelah siklus sebelumnya selesai.

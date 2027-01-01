@@ -185,6 +185,9 @@ export const config = {
     /** Cluster #5 close alert (ringkasan PnL SOL saat semua wallet C5 keluar). */
     closeEnabled: bool("CLUSTER_CLOSE_ALERT_ENABLED", true),
     closeConfirmMin: intInRange("CLUSTER_CLOSE_CONFIRM_MIN", 3, 1, 60),
+    /** Cluster #5 Open Live Board (1 pesan diedit di tempat, unrealized SOL). */
+    boardEnabled: bool("CLUSTER_BOARD_ENABLED", true),
+    boardIntervalMin: intInRange("CLUSTER_BOARD_INTERVAL_MIN", 60, 5, 1_440),
   },
   report: {
     /** digest = one message per cycle, individual = one message per token. */
@@ -264,6 +267,8 @@ export function summarizeConfig() {
     clusterAlertRefreshMs: config.clusterAlert.refreshMs,
     clusterCloseAlertEnabled: config.clusterAlert.closeEnabled,
     clusterCloseConfirmMin: config.clusterAlert.closeConfirmMin,
+    clusterBoardEnabled: config.clusterAlert.boardEnabled,
+    clusterBoardIntervalMin: config.clusterAlert.boardIntervalMin,
     cooldownMinutes: config.scan.cooldownMinutes,
     athTolerance: config.scan.athTolerance,
     infoCacheMs: config.scan.infoCacheMs,
